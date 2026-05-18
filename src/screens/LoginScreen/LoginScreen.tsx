@@ -13,6 +13,7 @@ import Constants from 'expo-constants';
 import AuthModal from './components/AuthModal';
 import { styles } from './styles/login.styles';
 import { authService } from '@/services/authService';
+import { decodeJWT } from '@/utils/jwtUtils';
 
 const loginBg = require('@/assets/images/login-bg.png');
 const logo = require('@/assets/images/logo.png');
@@ -58,7 +59,11 @@ export default function LoginScreen() {
         loginWithBackend(idToken);
       } else {
         loginCalled.current = false;
-        Toast.show({ type: 'error', text1: 'Đăng nhập Google thất bại', text2: 'Không nhận được mã xác thực từ Google.' });
+        Toast.show({
+          type: 'error',
+          text1: 'Đăng nhập Google thất bại',
+          text2: 'Không nhận được mã xác thực từ Google.',
+        });
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -75,12 +80,22 @@ export default function LoginScreen() {
           await AsyncStorage.setItem('userId', res.userId);
         }
         console.log('TOKEN & USERID SAVED');
-        router.replace('/(tabs)' as any);
+        // Phân quyền: chuyển hướng theo role
+        const decoded = decodeJWT(res.token);
+        if (decoded?.role === 'hotel_owner') {
+          router.replace('/hotel-management' as any);
+        } else {
+          router.replace('/(tabs)' as any);
+        }
       }
     } catch (error) {
       console.log('Google login error:', error);
       loginCalled.current = false;
-      Toast.show({ type: 'error', text1: 'Google Login Failed', text2: 'Không thể đăng nhập bằng Google.' });
+      Toast.show({
+        type: 'error',
+        text1: 'Google Login Failed',
+        text2: 'Không thể đăng nhập bằng Google.',
+      });
     }
   };
 
@@ -99,7 +114,13 @@ export default function LoginScreen() {
         await AsyncStorage.setItem('userId', userId);
       }
       console.log('TOKEN & USERID SAVED');
-      router.replace('/(tabs)' as any);
+      // Phân quyền: chuyển hướng theo role
+      const decoded = decodeJWT(token);
+      if (decoded?.role === 'hotel_owner') {
+        router.replace('/hotel-management' as any);
+      } else {
+        router.replace('/(tabs)' as any);
+      }
     }
   };
 

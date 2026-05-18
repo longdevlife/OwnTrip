@@ -11,19 +11,22 @@ import {
   Linking,
   Dimensions,
   ActivityIndicator,
+  FlatList,
 } from 'react-native';
 import { WebView } from 'react-native-webview';
-import { Feather } from '@expo/vector-icons';
+import { Feather, FontAwesome } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import * as Location from 'expo-location';
 import {
   Accommodation,
   AccommodationReview,
   accommodationService,
+  IRoomType,
 } from '@/services/accommodationService';
 import { Trip, TripDay } from '@/services/tripService';
 import { placesService } from '@/services/placesService';
 import { generateAccommodationMapHtml } from './accommodation/map-html';
+import { bookingService } from '@/services/bookingService';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const BRAND = '#4A7CFF';
@@ -34,7 +37,7 @@ interface AccommodationDetailModalProps {
   trip: Trip;
   days: TripDay[];
   onClose: () => void;
-  onBook: (hotel: Accommodation) => void;
+  onBook: (hotel: Accommodation, room: IRoomType) => void;
   onWriteReview: (hotel: Accommodation) => void;
   /** When true, CTA shows "Hủy phòng" instead of "Đặt phòng" */
   isBooked?: boolean;
@@ -69,22 +72,88 @@ export default function AccommodationDetailModal({
 }: AccommodationDetailModalProps) {
   const [reviews, setReviews] = useState<AccommodationReview[]>([]);
   const [loadingReviews, setLoadingReviews] = useState(false);
+  const [activeImageIndex, setActiveImageIndex] = useState(0);
+  const [selectedRoomImages, setSelectedRoomImages] = useState<string[] | null>(null);
   const [imgError, setImgError] = useState(false);
+  const [isImageViewerVisible, setIsImageViewerVisible] = useState(false);
   const [liked, setLiked] = useState(false);
   const [showAllAmenities, setShowAllAmenities] = useState(false);
-  const [nearbyPlaces, setNearbyPlaces] = useState<{ name: string; latitude: number; longitude: number }[]>([]);
+  const [nearbyPlaces, setNearbyPlaces] = useState<
+    { name: string; latitude: number; longitude: number }[]
+  >([]);
   const [mapLoading, setMapLoading] = useState(true);
   const [locatingUser, setLocatingUser] = useState(false);
+  const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
+  const [roomAvailability, setRoomAvailability] = useState<
+    Record<string, { total: number; booked: number }>
+  >({});
+  const [loadingAvailability, setLoadingAvailability] = useState(false);
   const webViewRef = useRef<WebView>(null);
 
   useEffect(() => {
     if (visible && hotel) {
-      setImgError(false);
+      setActiveImageIndex(0);
       setLiked(false);
       setShowAllAmenities(false);
-      fetchReviews(hotel.id);
+      setSelectedRoomId(null);
+      fetchReviews(hotel.id || hotel.hotelId);
+      fetchRoomAvailability(hotel);
     }
   }, [visible, hotel]);
+
+  // Fetch room availability from inventory
+  const fetchRoomAvailability = async (h: Accommodation) => {
+    try {
+      setLoadingAvailability(true);
+      const hotelId = h.id || h.hotelId;
+      // Use today + 1 day as default check period
+      const today = new Date();
+      const tomorrow = new Date();
+      tomorrow.setDate(today.getDate() + 1);
+      const startStr = today.toISOString().split('T')[0];
+      const endStr = tomorrow.toISOString().split('T')[0];
+
+      const result = await bookingService.getInventory(hotelId, startStr, endStr);
+      if (result?.data) {
+        const availability: Record<string, { total: number; booked: number }> = {};
+        result.data.forEach((inv: any) => {
+          if (!availability[inv.roomTypeId]) {
+            availability[inv.roomTypeId] = { total: inv.totalInventory, booked: inv.bookedCount };
+          } else {
+            // Use the max booked across dates for the period
+            const existing = availability[inv.roomTypeId];
+            if (inv.bookedCount > existing.booked) {
+              existing.booked = inv.bookedCount;
+            }
+            existing.total = inv.totalInventory;
+          }
+        });
+        setRoomAvailability(availability);
+      }
+    } catch (error) {
+      console.error('Error fetching room availability:', error);
+    } finally {
+      setLoadingAvailability(false);
+    }
+  };
+
+  const getAmenityIcon = (name: string) => {
+    const n = name.toLowerCase();
+    if (n.includes('wifi')) return 'wifi';
+    if (n.includes('bể bơi') || n.includes('pool')) return 'droplet';
+    if (n.includes('gym') || n.includes('thể hình')) return 'activity';
+    if (n.includes('spa') || n.includes('massage')) return 'heart';
+    if (n.includes('nhà hàng') || n.includes('ăn')) return 'coffee';
+    if (n.includes('đỗ xe') || n.includes('parking')) return 'truck';
+    if (n.includes('điều hòa') || n.includes('ac')) return 'wind';
+    if (n.includes('tivi') || n.includes('tv')) return 'tv';
+    return 'check-circle';
+  };
+
+  const openImageViewer = (images: string[]) => {
+    setSelectedRoomImages(images);
+    setIsImageViewerVisible(true);
+  };
 
   const fetchReviews = async (hotelId: string) => {
     setLoadingReviews(true);
@@ -121,17 +190,20 @@ export default function AccommodationDetailModal({
     // Fetch tourist_attraction near hotel
     (async () => {
       try {
-        const lat = parseFloat(hotel.latitude);
-        const lng = parseFloat(hotel.longitude);
+        const lat = hotel.latitude ?? hotel.address?.coordinates?.lat ?? 0;
+        const lng = hotel.longitude ?? hotel.address?.coordinates?.lng ?? 0;
         const results = await placesService.searchNearby({
-          lat, lng, radius: 3000, type: 'tourist_attraction',
+          lat,
+          lng,
+          radius: 3000,
+          type: 'tourist_attraction',
         });
         setNearbyPlaces(
           results.slice(0, 5).map((p) => ({
             name: p.name,
             latitude: p.latitude,
             longitude: p.longitude,
-          }))
+          })),
         );
       } catch {
         setNearbyPlaces([]);
@@ -181,7 +253,7 @@ export default function AccommodationDetailModal({
       if (status !== 'granted') return;
       const loc = await Location.getCurrentPositionAsync({});
       webViewRef.current?.injectJavaScript(
-        `showUserLocation(${loc.coords.latitude}, ${loc.coords.longitude}); true;`
+        `showUserLocation(${loc.coords.latitude}, ${loc.coords.longitude}); true;`,
       );
     } catch {
       // ignore
@@ -196,25 +268,27 @@ export default function AccommodationDetailModal({
   }, []);
 
   // Handle WebView messages (my-location from HTML, marker taps)
-  const handleWebViewMessage = useCallback(async (event: any) => {
-    try {
-      const data = JSON.parse(event.nativeEvent.data);
-      if (data.type === 'requestLocation') {
-        handleMyLocation();
-      }
-    } catch {}
-  }, [handleMyLocation]);
+  const handleWebViewMessage = useCallback(
+    async (event: any) => {
+      try {
+        const data = JSON.parse(event.nativeEvent.data);
+        if (data.type === 'requestLocation') {
+          handleMyLocation();
+        }
+      } catch {}
+    },
+    [handleMyLocation],
+  );
 
   if (!hotel) return null;
 
-  const amenitiesDisplay = showAllAmenities
-    ? hotel.amenities
-    : hotel.amenities?.slice(0, 6) ?? [];
+  const amenitiesDisplay = showAllAmenities ? hotel.amenities : hotel.amenities?.slice(0, 6) ?? [];
   const hasMoreAmenities = (hotel.amenities?.length ?? 0) > 6;
 
-  const avgRating = reviews.length > 0
-    ? (reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length).toFixed(1)
-    : hotel.rating?.toFixed(1) ?? '0';
+  const avgRating =
+    reviews.length > 0
+      ? (reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length).toFixed(1)
+      : hotel.rating?.toFixed(1) ?? '0';
 
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet">
@@ -248,14 +322,38 @@ export default function AccommodationDetailModal({
         </View>
 
         <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scroll}>
-          {/* ===== Hero Image ===== */}
+          {/* ===== Hero Image Slider ===== */}
           <View style={styles.heroContainer}>
-            {!imgError && hotel.images ? (
-              <Image
-                source={{ uri: hotel.images }}
-                style={styles.heroImage}
-                onError={() => setImgError(true)}
-              />
+            {hotel.images && hotel.images.length > 0 ? (
+              <View>
+                <FlatList
+                  data={hotel.images}
+                  horizontal
+                  pagingEnabled
+                  showsHorizontalScrollIndicator={false}
+                  onScroll={(e) => {
+                    const offset = e.nativeEvent.contentOffset.x;
+                    const index = Math.round(offset / SCREEN_WIDTH);
+                    setActiveImageIndex(index);
+                  }}
+                  scrollEventThrottle={16}
+                  keyExtractor={(_, index) => index.toString()}
+                  renderItem={({ item }) => (
+                    <Image source={{ uri: item }} style={styles.heroImage} />
+                  )}
+                />
+                {/* Pagination Dots */}
+                {hotel.images.length > 1 && (
+                  <View style={styles.paginationRow}>
+                    {hotel.images.map((_, i) => (
+                      <View
+                        key={i}
+                        style={[styles.dot, activeImageIndex === i && styles.activeDot]}
+                      />
+                    ))}
+                  </View>
+                )}
+              </View>
             ) : (
               <View style={[styles.heroImage, styles.heroPlaceholder]}>
                 <Feather name="image" size={48} color="#D1D5DB" />
@@ -264,13 +362,18 @@ export default function AccommodationDetailModal({
             {/* Star + Category overlay */}
             <View style={styles.heroOverlay}>
               <View style={styles.starRow}>
-                {Array.from({ length: hotel.star || 0 }).map((_, i) => (
-                  <Feather key={i} name="star" size={14} color="#F59E0B" />
+                {Array.from({ length: 5 }).map((_, i) => (
+                  <FontAwesome
+                    key={i}
+                    name="star"
+                    size={14}
+                    color={i < (hotel.starRating || 0) ? '#F59E0B' : '#D1D5DB'}
+                  />
                 ))}
               </View>
-              {hotel.category ? (
+              {hotel.tags && hotel.tags.length > 0 ? (
                 <View style={styles.categoryBadge}>
-                  <Text style={styles.categoryText}>{hotel.category}</Text>
+                  <Text style={styles.categoryText}>{hotel.tags[0]}</Text>
                 </View>
               ) : null}
             </View>
@@ -282,15 +385,11 @@ export default function AccommodationDetailModal({
 
             <View style={styles.infoRow}>
               <Feather name="map-pin" size={14} color="#9CA3AF" />
-              <Text style={styles.infoText}>{hotel.address}{hotel.city ? `, ${hotel.city}` : ''}</Text>
+              <Text style={styles.infoText}>
+                {hotel.address?.fullAddress || ''}
+                {hotel.address?.city ? `, ${hotel.address.city}` : ''}
+              </Text>
             </View>
-
-            {hotel.distanceCenter > 0 && (
-              <View style={styles.infoRow}>
-                <Feather name="navigation" size={14} color="#9CA3AF" />
-                <Text style={styles.infoText}>{hotel.distanceCenter} km đến trung tâm</Text>
-              </View>
-            )}
 
             <View style={styles.ratingRow}>
               <View style={styles.ratingBadge}>
@@ -298,29 +397,37 @@ export default function AccommodationDetailModal({
                 <Feather name="star" size={12} color="#FFF" />
               </View>
               <Text style={styles.ratingLabel}>
-                {STAR_LABELS[Math.round(Number(avgRating))] || ''} · ({hotel.reviewsCount?.toLocaleString() ?? reviews.length} đánh giá)
+                {STAR_LABELS[Math.round(Number(avgRating))] || ''} · (
+                {hotel.reviewsCount?.toLocaleString() ?? reviews.length} đánh giá)
               </Text>
             </View>
           </View>
 
-          {/* ===== Amenities ===== */}
+          {/* ===== Amenities Grid ===== */}
           {hotel.amenities && hotel.amenities.length > 0 && (
             <View style={styles.section}>
-              <Text style={styles.sectionTitle}>Tiện nghi</Text>
-              <View style={styles.amenitiesGrid}>
-                {(amenitiesDisplay ?? []).map((a, i) => (
-                  <View key={`amenity-${i}`} style={styles.amenityChip}>
-                    <Text style={styles.amenityText}>{a}</Text>
-                  </View>
-                ))}
-              </View>
-              {hasMoreAmenities && !showAllAmenities && (
-                <TouchableOpacity onPress={() => setShowAllAmenities(true)}>
-                  <Text style={styles.showMoreText}>
-                    +{(hotel.amenities?.length ?? 0) - 6} tiện nghi khác
+              <View style={styles.sectionHeader}>
+                <Text style={styles.sectionTitle}>Tiện ích khách sạn</Text>
+                <TouchableOpacity onPress={() => setShowAllAmenities(!showAllAmenities)}>
+                  <Text style={styles.seeAllText}>
+                    {showAllAmenities ? 'Thu gọn' : `Xem tất cả (${hotel.amenities.length})`}
                   </Text>
                 </TouchableOpacity>
-              )}
+              </View>
+              <View style={styles.amenitiesGrid}>
+                {(showAllAmenities ? hotel.amenities : hotel.amenities.slice(0, 8)).map(
+                  (item, index) => (
+                    <View key={index} style={styles.amenityItem}>
+                      <View style={styles.amenityIconCircle}>
+                        <Feather name={getAmenityIcon(item)} size={18} color={BRAND} />
+                      </View>
+                      <Text style={styles.amenityText} numberOfLines={1}>
+                        {item}
+                      </Text>
+                    </View>
+                  ),
+                )}
+              </View>
             </View>
           )}
 
@@ -358,33 +465,117 @@ export default function AccommodationDetailModal({
             )}
 
             {hotel.website && (
-              <TouchableOpacity style={styles.contactRow} onPress={handleWebsite} activeOpacity={0.7}>
+              <TouchableOpacity
+                style={styles.contactRow}
+                onPress={handleWebsite}
+                activeOpacity={0.7}
+              >
                 <Feather name="globe" size={16} color={BRAND} />
-                <Text style={styles.contactText} numberOfLines={1}>{hotel.website}</Text>
+                <Text style={styles.contactText} numberOfLines={1}>
+                  {hotel.website}
+                </Text>
                 <Feather name="external-link" size={12} color="#9CA3AF" />
               </TouchableOpacity>
             )}
           </View>
 
           {/* ===== Room Types ===== */}
-          {hotel.roomTypes && hotel.roomTypes.length > 0 && (
+          {hotel.rooms && hotel.rooms.length > 0 && (
             <View style={styles.section}>
               <Text style={styles.sectionTitle}>Loại phòng</Text>
-              {hotel.roomTypes.map((room) => (
-                <View key={room.id} style={styles.roomCard}>
-                  <View style={styles.roomInfo}>
-                    <Text style={styles.roomName}>{room.name}</Text>
-                    <View style={styles.roomMeta}>
-                      <Feather name="users" size={13} color="#9CA3AF" />
-                      <Text style={styles.roomCapacity}>{room.capacity} khách</Text>
+              {hotel.rooms.map((room) => {
+                const isSelected = selectedRoomId === room.roomTypeId;
+                const avail = roomAvailability[room.roomTypeId];
+                const availableRooms = avail ? avail.total - avail.booked : -1; // -1 = unknown
+                const isSoldOut = avail ? availableRooms <= 0 : false;
+                return (
+                  <TouchableOpacity
+                    key={room.roomTypeId}
+                    style={[
+                      styles.roomCard,
+                      isSelected && styles.roomCardSelected,
+                      isSoldOut && styles.roomCardSoldOut,
+                    ]}
+                    activeOpacity={isSoldOut ? 1 : 0.9}
+                    onPress={() => {
+                      if (isSoldOut) return;
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setSelectedRoomId(room.roomTypeId);
+                    }}
+                  >
+                    {room.images && room.images.length > 0 ? (
+                      <View style={styles.roomImageContainer}>
+                        <Image
+                          source={{ uri: room.images[0] }}
+                          style={[styles.roomCardImage, isSoldOut && { opacity: 0.5 }]}
+                        />
+                        {room.images.length > 1 && (
+                          <View style={styles.imageCountBadge}>
+                            <Text style={styles.imageCountText}>+{room.images.length - 1}</Text>
+                          </View>
+                        )}
+                      </View>
+                    ) : (
+                      <View style={[styles.roomCardImage, styles.heroPlaceholder]}>
+                        <Feather name="image" size={20} color="#D1D5DB" />
+                      </View>
+                    )}
+                    <View style={[styles.roomInfo, isSoldOut && { opacity: 0.5 }]}>
+                      <Text style={styles.roomName}>{room.name}</Text>
+                      <View style={styles.roomMeta}>
+                        <Feather name="users" size={13} color="#6B7280" />
+                        <Text style={styles.roomCapacity}>{room.capacity} khách</Text>
+                        {(room.totalRooms ?? 0) > 0 && (
+                          <>
+                            <Text style={styles.roomCapacity}> · </Text>
+                            <Feather name="layers" size={12} color="#6B7280" />
+                            <Text style={styles.roomCapacity}>{room.totalRooms} phòng</Text>
+                          </>
+                        )}
+                      </View>
+                      {/* Room Availability Badge */}
+                      {avail ? (
+                        <View
+                          style={[
+                            styles.availBadge,
+                            isSoldOut ? styles.availBadgeSoldOut : styles.availBadgeAvailable,
+                          ]}
+                        >
+                          <View
+                            style={[
+                              styles.availDot,
+                              isSoldOut ? styles.availDotSoldOut : styles.availDotAvailable,
+                            ]}
+                          />
+                          <Text style={[styles.availText, isSoldOut && styles.availTextSoldOut]}>
+                            {isSoldOut ? 'Hết phòng' : `Còn ${availableRooms} phòng`}
+                          </Text>
+                        </View>
+                      ) : (
+                        <TouchableOpacity
+                          onPress={(e) => {
+                            e.stopPropagation();
+                            if (room.images && room.images.length > 0) openImageViewer(room.images);
+                          }}
+                        >
+                          <Text style={styles.viewDetailText}>Xem chi tiết ảnh</Text>
+                        </TouchableOpacity>
+                      )}
                     </View>
-                  </View>
-                  <View style={styles.roomRight}>
-                    <Text style={styles.roomPrice}>{formatCurrency(room.price)}</Text>
-                    <Text style={styles.roomPriceUnit}>/đêm</Text>
-                  </View>
-                </View>
-              ))}
+                    <View style={styles.roomRight}>
+                      <Text style={[styles.roomPrice, isSoldOut && { color: '#9CA3AF' }]}>
+                        {formatCurrency(room.basePrice || room.price || 0)}
+                      </Text>
+                      <Text style={styles.roomPriceUnit}>/đêm</Text>
+                      {isSelected && !isSoldOut && (
+                        <View style={styles.selectedBadge}>
+                          <Feather name="check" size={12} color="#FFF" />
+                        </View>
+                      )}
+                    </View>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
           )}
 
@@ -421,10 +612,11 @@ export default function AccommodationDetailModal({
                 activeOpacity={0.8}
                 disabled={locatingUser}
               >
-                {locatingUser
-                  ? <ActivityIndicator size="small" color={BRAND} />
-                  : <Feather name="crosshair" size={16} color={BRAND} />
-                }
+                {locatingUser ? (
+                  <ActivityIndicator size="small" color={BRAND} />
+                ) : (
+                  <Feather name="crosshair" size={16} color={BRAND} />
+                )}
               </TouchableOpacity>
 
               {/* Floating FitAll button */}
@@ -436,7 +628,11 @@ export default function AccommodationDetailModal({
                 <Feather name="maximize-2" size={16} color={BRAND} />
               </TouchableOpacity>
             </View>
-            <TouchableOpacity style={styles.directionsBtn} onPress={handleDirections} activeOpacity={0.7}>
+            <TouchableOpacity
+              style={styles.directionsBtn}
+              onPress={handleDirections}
+              activeOpacity={0.7}
+            >
               <Feather name="navigation" size={16} color={BRAND} />
               <Text style={styles.directionsBtnText}>Chỉ đường trên bản đồ</Text>
             </TouchableOpacity>
@@ -497,7 +693,11 @@ export default function AccommodationDetailModal({
                   </View>
                   <Text style={styles.reviewComment}>{review.comment}</Text>
                   {review.images && review.images.length > 0 && (
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.reviewImagesScroll}>
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      style={styles.reviewImagesScroll}
+                    >
                       {review.images.map((img, i) => (
                         <Image key={i} source={{ uri: img }} style={styles.reviewImage} />
                       ))}
@@ -507,37 +707,64 @@ export default function AccommodationDetailModal({
               ))
             )}
           </View>
-
-          <View style={{ height: 100 }} />
         </ScrollView>
 
         {/* ===== CTA Footer ===== */}
         <View style={styles.footer}>
           <View style={styles.footerPriceSection}>
-            <Text style={styles.footerPrice}>{formatCurrency(hotel.pricePerNight)}</Text>
+            <Text style={styles.footerPrice}>
+              {(() => {
+                const room = hotel.rooms.find((r) => r.roomTypeId === selectedRoomId);
+                const displayPrice = room ? room.basePrice || room.price || 0 : hotel.pricePerNight;
+                return displayPrice > 0 ? formatCurrency(displayPrice) : 'Liên hệ';
+              })()}
+            </Text>
             <Text style={styles.footerPriceUnit}>/đêm</Text>
           </View>
-          {isBooked ? (
-            <TouchableOpacity
-              style={styles.cancelCTA}
-              activeOpacity={0.8}
-              onPress={() => onCancelBooking?.(hotel)}
-            >
-              <Feather name="x-circle" size={18} color="#EF4444" />
-              <Text style={styles.cancelCTAText}>Hủy phòng</Text>
-            </TouchableOpacity>
-          ) : (
-            <TouchableOpacity
-              style={styles.bookCTA}
-              activeOpacity={0.8}
-              onPress={() => onBook(hotel)}
-            >
-              <Feather name="calendar" size={18} color="#FFF" />
-              <Text style={styles.bookCTAText}>Đặt phòng</Text>
-            </TouchableOpacity>
-          )}
+          <TouchableOpacity
+            style={[styles.bookCTA, !selectedRoomId && styles.bookCTADisabled]}
+            activeOpacity={0.8}
+            onPress={() => {
+              const room = hotel.rooms.find((r) => r.roomTypeId === selectedRoomId);
+              if (room) {
+                onBook(hotel, room);
+              } else {
+                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+                alert('Vui lòng chọn loại phòng trước khi đặt.');
+              }
+            }}
+          >
+            <Feather name="calendar" size={18} color="#FFF" />
+            <Text style={styles.bookCTADisabled ? styles.bookCTAText : styles.bookCTAText}>
+              {selectedRoomId ? 'Đặt phòng ngay' : 'Chọn loại phòng'}
+            </Text>
+          </TouchableOpacity>
         </View>
       </View>
+
+      {/* ===== Full Screen Image Viewer Modal ===== */}
+      <Modal visible={isImageViewerVisible} transparent={false} animationType="fade">
+        <View style={styles.viewerContainer}>
+          <TouchableOpacity
+            style={styles.closeViewerBtn}
+            onPress={() => setIsImageViewerVisible(false)}
+          >
+            <Feather name="x" size={28} color="#FFF" />
+          </TouchableOpacity>
+
+          <FlatList
+            data={selectedRoomImages}
+            horizontal
+            pagingEnabled
+            keyExtractor={(_, i) => i.toString()}
+            renderItem={({ item }) => (
+              <View style={styles.viewerSlide}>
+                <Image source={{ uri: item }} style={styles.viewerImage} resizeMode="contain" />
+              </View>
+            )}
+          />
+        </View>
+      </Modal>
     </Modal>
   );
 }
@@ -550,32 +777,68 @@ const styles = StyleSheet.create({
   handle: { width: 36, height: 4, borderRadius: 2, backgroundColor: '#E5E7EB' },
 
   header: {
-    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
-    paddingHorizontal: 20, paddingBottom: 12,
-    borderBottomWidth: 1, borderBottomColor: '#F3F4F6',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F3F4F6',
   },
   headerBackBtn: {
-    width: 36, height: 36, borderRadius: 18,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: '#F3F4F6',
-    justifyContent: 'center', alignItems: 'center',
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   headerTitle: { fontSize: 17, fontWeight: '700', color: '#1A1A1A', flex: 1, textAlign: 'center' },
-  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 16, width: 36, justifyContent: 'flex-end' },
+  headerRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 16,
+    width: 36,
+    justifyContent: 'flex-end',
+  },
 
   scroll: { paddingBottom: 20 },
 
   // Hero
-  heroContainer: { position: 'relative' },
-  heroImage: { width: SCREEN_WIDTH, height: 240, backgroundColor: '#F3F4F6' },
+  heroContainer: { position: 'relative', width: SCREEN_WIDTH },
+  heroImage: { width: SCREEN_WIDTH, height: 260, backgroundColor: '#F3F4F6' },
+  paginationRow: {
+    position: 'absolute',
+    bottom: 12,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    gap: 6,
+  },
+  dot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: 'rgba(255,255,255,0.5)',
+  },
+  activeDot: {
+    width: 18,
+    backgroundColor: '#FFF',
+  },
   heroPlaceholder: { justifyContent: 'center', alignItems: 'center' },
   heroOverlay: {
-    position: 'absolute', bottom: 12, left: 14,
-    flexDirection: 'row', alignItems: 'center', gap: 8,
+    position: 'absolute',
+    bottom: 12,
+    left: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   starRow: { flexDirection: 'row', gap: 2 },
   categoryBadge: {
-    backgroundColor: 'rgba(0,0,0,0.6)', borderRadius: 6,
-    paddingHorizontal: 8, paddingVertical: 3,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
   },
   categoryText: { fontSize: 11, fontWeight: '700', color: '#FFF' },
 
@@ -586,32 +849,65 @@ const styles = StyleSheet.create({
   infoText: { fontSize: 13, color: '#6B7280', flex: 1 },
   ratingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 },
   ratingBadge: {
-    flexDirection: 'row', alignItems: 'center', gap: 4,
-    backgroundColor: BRAND, borderRadius: 8,
-    paddingHorizontal: 8, paddingVertical: 4,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: BRAND,
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
   },
   ratingValue: { fontSize: 14, fontWeight: '800', color: '#FFF' },
   ratingLabel: { fontSize: 13, color: '#6B7280', fontWeight: '500' },
 
   // Section
   section: {
-    paddingHorizontal: 20, paddingTop: 20,
-    borderTopWidth: 1, borderTopColor: '#F3F4F6',
+    paddingHorizontal: 20,
+    paddingTop: 20,
+    borderTopWidth: 1,
+    borderTopColor: '#F3F4F6',
   },
   sectionHeaderRow: {
-    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
     marginBottom: 12,
   },
   sectionTitle: { fontSize: 17, fontWeight: '700', color: '#1A1A1A', marginBottom: 12 },
 
   // Amenities
-  amenitiesGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  amenityChip: {
-    backgroundColor: '#F3F4F6', borderRadius: 8,
-    paddingHorizontal: 12, paddingVertical: 6,
+  sectionHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
   },
-  amenityText: { fontSize: 13, fontWeight: '500', color: '#4B5563' },
-  showMoreText: { fontSize: 13, color: BRAND, fontWeight: '600', marginTop: 8 },
+  seeAllText: { fontSize: 13, color: BRAND, fontWeight: '600' },
+  amenitiesGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 12,
+  },
+  amenityItem: {
+    width: (SCREEN_WIDTH - 64) / 4,
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 8,
+  },
+  amenityIconCircle: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#F0F7FF',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  amenityText: {
+    fontSize: 11,
+    color: '#4B5563',
+    textAlign: 'center',
+    fontWeight: '500',
+  },
 
   // Info grid
   infoGrid: { flexDirection: 'row', gap: 16, marginBottom: 12 },
@@ -621,48 +917,163 @@ const styles = StyleSheet.create({
 
   // Contact
   contactRow: {
-    flexDirection: 'row', alignItems: 'center', gap: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
     paddingVertical: 10,
-    borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#F3F4F6',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: '#F3F4F6',
   },
   contactText: { fontSize: 14, color: BRAND, fontWeight: '500', flex: 1 },
 
   // Room card
   roomCard: {
-    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
-    backgroundColor: '#F9FAFB', borderRadius: 12, padding: 14,
-    marginBottom: 8,
-    borderWidth: 1, borderColor: '#F3F4F6',
+    flexDirection: 'row',
+    backgroundColor: '#F9FAFB',
+    borderRadius: 12,
+    padding: 10,
+    marginBottom: 12,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#F3F4F6',
   },
-  roomInfo: { flex: 1, gap: 4 },
+  roomCardSelected: {
+    borderColor: BRAND,
+    backgroundColor: '#F0F7FF',
+    borderWidth: 2,
+  },
+  roomCardSoldOut: {
+    backgroundColor: '#F9FAFB',
+    borderColor: '#E5E7EB',
+  },
+  availBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+    marginTop: 2,
+  },
+  availBadgeAvailable: {
+    backgroundColor: '#F0FDF4',
+  },
+  availBadgeSoldOut: {
+    backgroundColor: '#FEF2F2',
+  },
+  availDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  availDotAvailable: {
+    backgroundColor: '#22C55E',
+  },
+  availDotSoldOut: {
+    backgroundColor: '#EF4444',
+  },
+  availText: {
+    fontSize: 10,
+    fontWeight: '600',
+    color: '#16A34A',
+  },
+  availTextSoldOut: {
+    color: '#DC2626',
+  },
+  roomImageContainer: { position: 'relative' },
+  roomCardImage: {
+    width: 80,
+    height: 80,
+    borderRadius: 8,
+    marginRight: 12,
+    backgroundColor: '#E5E7EB',
+  },
+  imageCountBadge: {
+    position: 'absolute',
+    bottom: 4,
+    right: 16,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    paddingHorizontal: 4,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  imageCountText: { color: '#FFF', fontSize: 10, fontWeight: '700' },
+  bookCTADisabled: {
+    backgroundColor: '#9CA3AF',
+  },
+  selectedBadge: {
+    position: 'absolute',
+    top: -6,
+    right: -6,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: BRAND,
+    justifyContent: 'center',
+    alignItems: 'center',
+    elevation: 2,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.2,
+    shadowRadius: 1,
+  },
+  roomInfo: { flex: 1, gap: 2 },
   roomName: { fontSize: 15, fontWeight: '600', color: '#1A1A1A' },
   roomMeta: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  roomCapacity: { fontSize: 12, color: '#9CA3AF', fontWeight: '500' },
-  roomRight: { alignItems: 'flex-end' },
-  roomPrice: { fontSize: 16, fontWeight: '800', color: BRAND },
+  roomCapacity: { fontSize: 12, color: '#6B7280' },
+  viewDetailText: { fontSize: 11, color: BRAND, fontWeight: '600', marginTop: 4 },
+  roomRight: { alignItems: 'flex-end', marginLeft: 8 },
+  roomPrice: { fontSize: 16, fontWeight: '700', color: BRAND },
   roomPriceUnit: { fontSize: 11, color: '#9CA3AF' },
+
+  // Image Viewer
+  viewerContainer: { flex: 1, backgroundColor: '#000', justifyContent: 'center' },
+  closeViewerBtn: {
+    position: 'absolute',
+    top: 50,
+    right: 20,
+    zIndex: 10,
+    padding: 10,
+  },
+  viewerSlide: { width: SCREEN_WIDTH, height: '100%', justifyContent: 'center' },
+  viewerImage: { width: '100%', height: '80%' },
 
   // Map
   mapContainer: {
-    height: 280, borderRadius: 16, overflow: 'hidden',
-    backgroundColor: '#F3F4F6', position: 'relative',
+    height: 280,
+    borderRadius: 16,
+    overflow: 'hidden',
+    backgroundColor: '#F3F4F6',
+    position: 'relative',
   },
   mapWebview: { flex: 1 },
   mapLoadingOverlay: {
     ...StyleSheet.absoluteFillObject,
     backgroundColor: '#F9FAFB',
-    justifyContent: 'center', alignItems: 'center',
-    zIndex: 10, gap: 8,
+    justifyContent: 'center',
+    alignItems: 'center',
+    zIndex: 10,
+    gap: 8,
   },
   mapLoadingText: { fontSize: 12, color: '#9CA3AF' },
   mapFloatingBtn: {
-    position: 'absolute', bottom: 14, right: 14,
-    width: 40, height: 40, borderRadius: 12,
+    position: 'absolute',
+    bottom: 14,
+    right: 14,
+    width: 40,
+    height: 40,
+    borderRadius: 12,
     backgroundColor: 'rgba(255,255,255,0.95)',
-    justifyContent: 'center', alignItems: 'center',
+    justifyContent: 'center',
+    alignItems: 'center',
     zIndex: 20,
     ...Platform.select({
-      ios: { shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.1, shadowRadius: 6 },
+      ios: {
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.1,
+        shadowRadius: 6,
+      },
       android: { elevation: 4 },
     }),
   },
@@ -670,9 +1081,14 @@ const styles = StyleSheet.create({
     bottom: 62,
   },
   directionsBtn: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
-    gap: 8, paddingVertical: 12, marginTop: 8,
-    backgroundColor: '#EBF5FF', borderRadius: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 12,
+    marginTop: 8,
+    backgroundColor: '#EBF5FF',
+    borderRadius: 12,
   },
   directionsBtnText: { fontSize: 14, fontWeight: '600', color: BRAND },
   mapHint: { fontSize: 12, color: '#9CA3AF', marginTop: 8, textAlign: 'center' },
@@ -682,9 +1098,13 @@ const styles = StyleSheet.create({
 
   // Reviews
   writeReviewBtn: {
-    flexDirection: 'row', alignItems: 'center', gap: 4,
-    paddingHorizontal: 12, paddingVertical: 6,
-    backgroundColor: '#EBF5FF', borderRadius: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    backgroundColor: '#EBF5FF',
+    borderRadius: 8,
   },
   writeReviewText: { fontSize: 13, fontWeight: '600', color: BRAND },
   emptyReviews: { alignItems: 'center', gap: 6, paddingVertical: 24 },
@@ -692,11 +1112,17 @@ const styles = StyleSheet.create({
   emptySubtext: { fontSize: 13, color: '#D1D5DB' },
 
   reviewCard: {
-    backgroundColor: '#F9FAFB', borderRadius: 12, padding: 14,
-    marginBottom: 10, borderWidth: 1, borderColor: '#F3F4F6',
+    backgroundColor: '#F9FAFB',
+    borderRadius: 12,
+    padding: 14,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: '#F3F4F6',
   },
   reviewHeader: {
-    flexDirection: 'row', alignItems: 'center', marginBottom: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 8,
   },
   reviewAvatar: { width: 36, height: 36, borderRadius: 18, marginRight: 10 },
   reviewMeta: { flex: 1 },
@@ -706,16 +1132,23 @@ const styles = StyleSheet.create({
   reviewComment: { fontSize: 13, color: '#4B5563', lineHeight: 20 },
   reviewImagesScroll: { marginTop: 10 },
   reviewImage: {
-    width: 80, height: 80, borderRadius: 10, marginRight: 8,
+    width: 80,
+    height: 80,
+    borderRadius: 10,
+    marginRight: 8,
     backgroundColor: '#E5E7EB',
   },
 
   // Footer
   footer: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    paddingHorizontal: 20, paddingVertical: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingVertical: 14,
     backgroundColor: '#FFF',
-    borderTopWidth: 1, borderTopColor: '#F3F4F6',
+    borderTopWidth: 1,
+    borderTopColor: '#F3F4F6',
     ...Platform.select({
       ios: { paddingBottom: 30 },
     }),
@@ -724,16 +1157,25 @@ const styles = StyleSheet.create({
   footerPrice: { fontSize: 20, fontWeight: '800', color: '#1A1A1A' },
   footerPriceUnit: { fontSize: 13, color: '#9CA3AF', marginLeft: 2 },
   bookCTA: {
-    flexDirection: 'row', alignItems: 'center', gap: 8,
-    backgroundColor: BRAND, borderRadius: 14,
-    paddingHorizontal: 24, paddingVertical: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: BRAND,
+    borderRadius: 14,
+    paddingHorizontal: 24,
+    paddingVertical: 14,
   },
   bookCTAText: { fontSize: 16, fontWeight: '700', color: '#FFF' },
   cancelCTA: {
-    flexDirection: 'row', alignItems: 'center', gap: 8,
-    backgroundColor: '#FEF2F2', borderRadius: 14,
-    paddingHorizontal: 24, paddingVertical: 14,
-    borderWidth: 1, borderColor: '#FECACA',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FEF2F2',
+    borderRadius: 14,
+    paddingHorizontal: 24,
+    paddingVertical: 14,
+    borderWidth: 1,
+    borderColor: '#FECACA',
   },
   cancelCTAText: { fontSize: 16, fontWeight: '700', color: '#EF4444' },
 });

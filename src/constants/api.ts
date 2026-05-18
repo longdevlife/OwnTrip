@@ -1,5 +1,5 @@
 export const API_CONFIG = {
-  BASE_URL: process.env.EXPO_PUBLIC_API_URL || 'https://owntrip.vercel.app',
+  BASE_URL: 'http://10.0.2.2:3000',
   TIMEOUT: 15000,
 };
 
@@ -19,6 +19,7 @@ export const ENDPOINTS = {
     PAY_WITH_POINTS: '/api/users/pay-with-points',
     VNPAY_CREATE: '/api/users/vnpay/create',
     TOP_UP: '/api/users/top-up',
+    TEST_TOP_UP: '/api/users/test-topup',
   },
   TRIPS: {
     LIST: '/api/trips',
@@ -47,5 +48,35 @@ export const ENDPOINTS = {
   NOTIFICATIONS: {
     GET_ALL: '/api/notifications',
     MARK_AS_READ: (id: string) => `/api/notifications/${id}/read`,
+  },
+  HOTELS: {
+    LIST: '/api/hotels',
+    DETAIL: (id: string) => `/api/hotels/${id}/page`,
+    REVIEW: '/api/hotels/review',
+    CREATE: '/api/hotels/create',
+  },
+  BOOKINGS: {
+    CHECK_AVAILABILITY: '/api/bookings/check-availability',
+    CREATE: '/api/bookings/create',
+    MY_BOOKINGS: '/api/bookings/my-bookings',
+    DETAIL: (id: string) => `/api/bookings/${id}`,
+    CANCEL: (id: string) => `/api/bookings/${id}/cancel`,
+    HOTEL_BOOKINGS: (hotelId: string) => `/api/bookings/hotel/${hotelId}`,
+    HOTEL_TRANSACTIONS: (hotelId: string) => `/api/bookings/hotel/${hotelId}/transactions`,
+  },
+  INVENTORY: {
+    GET: '/api/inventory',
+    DASHBOARD: '/api/inventory/dashboard',
+    BULK_CREATE: '/api/inventory/bulk-create',
+    UPDATE: (id: string) => `/api/inventory/${id}`,
+    BULK_PRICE_UPDATE: '/api/inventory/bulk-price-update',
+    DELETE: '/api/inventory',
+  },
+  PAYMENT: {
+    CREATE_BOOKING_PAYMENT: '/api/payment/create-booking-payment',
+    CREATE_PAYMENT_LINK: '/api/payment/create-payment-link',
+    STATUS: (bookingId: string) => `/api/payment/status/${bookingId}`,
+    CANCEL: (orderCode: string) => `/api/payment/${orderCode}/cancel`,
+    INFO: (orderCode: string) => `/api/payment/${orderCode}`,
   },
 };
