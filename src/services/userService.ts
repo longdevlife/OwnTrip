@@ -17,10 +17,12 @@ export interface UserProfile {
   email: string;
   displayName: string;
   image?: string;
+  avatarFrame?: string;
   phone?: string;
   balance: number;
   points: number;
-  role: 'user' | 'admin' | 'hotel_owner';
+  role: 'user' | 'admin' | 'hotel_owner' | 'creator';
+  creatorSubscriptionEndsAt?: string;
   isVerified: boolean;
   inventory?: InventoryItem[];
   createdAt?: string;
@@ -43,10 +45,12 @@ export const userService = {
         email: data.email || '',
         displayName: data.displayName || data.name || 'User',
         image: data.image || '',
+        avatarFrame: data.avatarFrame || '',
         phone: data.phone || '',
         balance: data.balance ?? 0,
         points: data.points ?? 0,
         role: data.role || 'user',
+        creatorSubscriptionEndsAt: data.creatorSubscriptionEndsAt,
         isVerified: data.isVerified ?? false,
         inventory: data.inventory || [],
         createdAt: data.createdAt,
@@ -68,7 +72,9 @@ export const userService = {
       const payload = {
         displayName: data.displayName,
         image: freshImage,
+        avatarFrame: data.avatarFrame,
       };
+
 
       console.log('📡 [PUT] Sending strictly:', url, JSON.stringify(payload));
       const response: any = await axiosClient.put(url, payload);
@@ -108,6 +114,12 @@ export const userService = {
 
       localInventory.push(newInventoryItem);
       await AsyncStorage.setItem(INVENTORY_KEY, JSON.stringify(localInventory));
+
+      // 3. Nếu là avatar, tự động cập nhật profile image luôn cho người dùng
+      if (item.type === 'avatar') {
+        console.log('🖼️ Auto-equipping avatar:', item.image);
+        await userService.updateProfile(userId, { image: item.image });
+      }
 
       return { success: true, message: 'Purchase successful' };
     } catch (error: any) {

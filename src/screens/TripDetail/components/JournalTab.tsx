@@ -307,9 +307,10 @@ export default function JournalTab({ trip, days, onScrollToMap, onRefresh }: Jou
           await tripService.reorderPlacesInDay(targetDay.dayId, orderedPlaceIds);
           console.log(`Reordered Journal timeline successfully`);
           onRefresh(); // Trigger parent refresh to sync other tabs!
-        } catch (error) {
-          console.error('Failed to auto-save Journal reorder', error);
-          showAlert('Lỗi', 'Không thể lưu thứ tự mới. Vui lòng thử lại.', 'error');
+        } catch (error: any) {
+          const msg = error.response?.data?.message || error.message;
+          console.error('Failed to auto-save Journal reorder', msg);
+          showAlert('Lỗi', `Không thể lưu thứ tự mới: ${msg}`, 'error');
         }
       }
     },
@@ -358,55 +359,82 @@ export default function JournalTab({ trip, days, onScrollToMap, onRefresh }: Jou
   );
 
   // ── Directions: get user GPS → open Google Maps ──
-  const handleDirections = useCallback(
-    async (destLat: number, destLng: number, destName: string) => {
-      try {
-        setNavigatingToPlace(true);
-        const { status } = await Location.requestForegroundPermissionsAsync();
-        if (status !== 'granted') {
-          showAlert('Quyền bị từ chối', 'Vui lòng bật định vị để lấy chỉ đường.', 'warning');
-          setNavigatingToPlace(false);
-          return;
-        }
-        const loc = await Location.getCurrentPositionAsync({
-          accuracy: Location.Accuracy.Balanced,
-        });
-        const { latitude: origLat, longitude: origLng } = loc.coords;
-        const url =
-          Platform.select({
-            ios: `maps://app?saddr=${origLat},${origLng}&daddr=${destLat},${destLng}`,
-            android: `https://www.google.com/maps/dir/?api=1&origin=${origLat},${origLng}&destination=${destLat},${destLng}&destination_place_id=&travelmode=driving`,
-          }) ||
-          `https://www.google.com/maps/dir/?api=1&origin=${origLat},${origLng}&destination=${destLat},${destLng}`;
-        await Linking.openURL(url);
-      } catch {
-        showAlert('Lỗi', 'Không thể mở chỉ đường.', 'error');
-      } finally {
-        setNavigatingToPlace(false);
-      }
-    },
-    [],
-  );
-
-  const handleNavigate = useCallback(async (destLat: number, destLng: number) => {
+  const handleDirections = useCallback(async (destLat: number, destLng: number, destName: string) => {
+    let url = '';
     try {
       setNavigatingToPlace(true);
       const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== 'granted') {
-        showAlert('Quyền bị từ chối', 'Vui lòng bật định vị để dẫn đường.', 'warning');
-        setNavigatingToPlace(false);
-        return;
+      if (status === 'granted') {
+        try {
+          const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+          const { latitude: origLat, longitude: origLng } = loc.coords;
+          url = Platform.select({
+            ios: `maps://app?saddr=${origLat},${origLng}&daddr=${destLat},${destLng}`,
+            android: `https://www.google.com/maps/dir/?api=1&origin=${origLat},${origLng}&destination=${destLat},${destLng}&destination_place_id=&travelmode=driving`,
+          }) || `https://www.google.com/maps/dir/?api=1&origin=${origLat},${origLng}&destination=${destLat},${destLng}`;
+        } catch (locError) {
+          console.warn('Failed to get current location, using destination only:', locError);
+        }
       }
-      const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-      const { latitude: origLat, longitude: origLng } = loc.coords;
-      const url =
-        Platform.select({
-          ios: `maps://app?saddr=${origLat},${origLng}&daddr=${destLat},${destLng}&dirflg=d`,
+      
+      // Fallback if URL is not set (e.g. permission denied or location fetch failed)
+      if (!url) {
+        url = Platform.select({
+          ios: `maps://app?daddr=${destLat},${destLng}`,
+          android: `https://www.google.com/maps/dir/?api=1&destination=${destLat},${destLng}&travelmode=driving`,
+        }) || `https://www.google.com/maps/dir/?api=1&destination=${destLat},${destLng}`;
+      }
+
+      try {
+        await Linking.openURL(url);
+      } catch (openError) {
+        console.warn('Failed to open primary maps url, falling back to web maps:', openError);
+        const webUrl = `https://www.google.com/maps/dir/?api=1&destination=${destLat},${destLng}&travelmode=driving`;
+        await Linking.openURL(webUrl);
+      }
+    } catch (err) {
+      console.error('Failed to open map:', err);
+      showAlert('Lỗi', 'Không thể mở chỉ đường.', 'error');
+    } finally {
+      setNavigatingToPlace(false);
+    }
+  }, []);
+
+  const handleNavigate = useCallback(async (destLat: number, destLng: number) => {
+    let url = '';
+    try {
+      setNavigatingToPlace(true);
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status === 'granted') {
+        try {
+          const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+          const { latitude: origLat, longitude: origLng } = loc.coords;
+          url = Platform.select({
+            ios: `maps://app?saddr=${origLat},${origLng}&daddr=${destLat},${destLng}&dirflg=d`,
+            android: `google.navigation:q=${destLat},${destLng}&mode=d`,
+          }) || `https://www.google.com/maps/dir/?api=1&origin=${origLat},${origLng}&destination=${destLat},${destLng}&travelmode=driving`;
+        } catch (locError) {
+          console.warn('Failed to get current location for navigation, using destination only:', locError);
+        }
+      }
+
+      // Fallback if URL is not set (e.g. permission denied or location fetch failed)
+      if (!url) {
+        url = Platform.select({
+          ios: `maps://app?daddr=${destLat},${destLng}&dirflg=d`,
           android: `google.navigation:q=${destLat},${destLng}&mode=d`,
-        }) ||
-        `https://www.google.com/maps/dir/?api=1&origin=${origLat},${origLng}&destination=${destLat},${destLng}&travelmode=driving`;
-      await Linking.openURL(url);
-    } catch {
+        }) || `https://www.google.com/maps/dir/?api=1&destination=${destLat},${destLng}&travelmode=driving`;
+      }
+
+      try {
+        await Linking.openURL(url);
+      } catch (openError) {
+        console.warn('Failed to open primary navigation url, falling back to web maps:', openError);
+        const webUrl = `https://www.google.com/maps/dir/?api=1&destination=${destLat},${destLng}&travelmode=driving`;
+        await Linking.openURL(webUrl);
+      }
+    } catch (err) {
+      console.error('Failed to open navigation:', err);
       showAlert('Lỗi', 'Không thể bắt đầu dẫn đường.', 'error');
     } finally {
       setNavigatingToPlace(false);
@@ -662,13 +690,14 @@ export default function JournalTab({ trip, days, onScrollToMap, onRefresh }: Jou
                   const isSelected = highlightedIdx === idx;
                   const dayColor = getDayColor(entry.dayDate, uniqueDates);
                   return (
-                    <MapboxGL.PointAnnotation
+                    <MapboxGL.MarkerView
                       key={entry.id}
                       id={`marker-${entry.id}`}
                       coordinate={[entry.longitude, entry.latitude]}
-                      onSelected={() => handleMarkerTap(idx, cameraRef)}
                     >
-                      <View
+                      <TouchableOpacity
+                        activeOpacity={0.8}
+                        onPress={() => handleMarkerTap(idx, cameraRef)}
                         style={[
                           styles.customMarkerContainer,
                           isSelected && styles.customMarkerSelected,
@@ -677,17 +706,16 @@ export default function JournalTab({ trip, days, onScrollToMap, onRefresh }: Jou
                         <View style={[styles.customMarkerPin, { backgroundColor: dayColor }]}>
                           <Text style={styles.customMarkerText}>{idx + 1}</Text>
                         </View>
-                      </View>
-                      <MapboxGL.Callout title={entry.name} />
-                    </MapboxGL.PointAnnotation>
+                      </TouchableOpacity>
+                    </MapboxGL.MarkerView>
                   );
                 })}
 
                 {/* GPS User Location Marker */}
                 {userLocation && (
-                  <MapboxGL.PointAnnotation id="userLocation" coordinate={userLocation}>
+                  <MapboxGL.MarkerView id="userLocation" coordinate={userLocation}>
                     <View style={styles.userLocationMarker} />
-                  </MapboxGL.PointAnnotation>
+                  </MapboxGL.MarkerView>
                 )}
               </MapboxGL.MapView>
 
@@ -938,13 +966,14 @@ export default function JournalTab({ trip, days, onScrollToMap, onRefresh }: Jou
                   const isSelected = highlightedIdx === idx;
                   const dayColor = getDayColor(entry.dayDate, uniqueDates);
                   return (
-                    <MapboxGL.PointAnnotation
+                    <MapboxGL.MarkerView
                       key={entry.id}
                       id={`markerFS-${entry.id}`}
                       coordinate={[entry.longitude, entry.latitude]}
-                      onSelected={() => handleMarkerTap(idx, fullscreenCameraRef)}
                     >
-                      <View
+                      <TouchableOpacity
+                        activeOpacity={0.8}
+                        onPress={() => handleMarkerTap(idx, fullscreenCameraRef)}
                         style={[
                           styles.customMarkerContainer,
                           isSelected && styles.customMarkerSelected,
@@ -953,17 +982,16 @@ export default function JournalTab({ trip, days, onScrollToMap, onRefresh }: Jou
                         <View style={[styles.customMarkerPin, { backgroundColor: dayColor, backgroundImage: 'none' }]}>
                           <Text style={styles.customMarkerText}>{idx + 1}</Text>
                         </View>
-                      </View>
-                      <MapboxGL.Callout title={entry.name} />
-                    </MapboxGL.PointAnnotation>
+                      </TouchableOpacity>
+                    </MapboxGL.MarkerView>
                   );
                 })}
 
                 {/* GPS User Location Marker */}
                 {userLocation && (
-                  <MapboxGL.PointAnnotation id="userLocationFS" coordinate={userLocation}>
+                  <MapboxGL.MarkerView id="userLocationFS" coordinate={userLocation}>
                     <View style={styles.userLocationMarker} />
-                  </MapboxGL.PointAnnotation>
+                  </MapboxGL.MarkerView>
                 )}
               </MapboxGL.MapView>
 

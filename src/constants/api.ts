@@ -1,5 +1,7 @@
 export const API_CONFIG = {
-  BASE_URL: 'http://10.0.2.2:3000',
+  BASE_URL: 'https://owntrip.vercel.app', // Production URL
+  
+  
   TIMEOUT: 15000,
 };
 
@@ -10,6 +12,10 @@ export const ENDPOINTS = {
     GOOGLE_LOGIN: '/api/users/login/google',
     LOGOUT: '/api/users/logout',
     REFRESH_TOKEN: '/api/users/refresh-token',
+    VERIFY_EMAIL: '/api/users/verifyEmail',
+    RESEND_OTP: '/api/users/resendOTP',
+    FORGOT_PASSWORD_SEND_OTP: '/api/users/forgot-password/send-otp',
+    FORGOT_PASSWORD_RESET: '/api/users/forgot-password/reset',
   },
   USERS: {
     PROFILE: '/api/users/me',
@@ -20,10 +26,12 @@ export const ENDPOINTS = {
     VNPAY_CREATE: '/api/users/vnpay/create',
     TOP_UP: '/api/users/top-up',
     TEST_TOP_UP: '/api/users/test-topup',
+    REGISTER_OWNER: '/api/hotel-requests',
   },
   TRIPS: {
     LIST: '/api/trips',
     PUBLISHED: '/api/trips/published',
+    MARKETPLACE: '/api/trips/marketplace',
     MY_TRIPS: '/api/trips/my',
     DETAIL: (id: string) => `/api/trips/${id}`,
     CREATE: '/api/trips',
@@ -36,11 +44,14 @@ export const ENDPOINTS = {
     SEARCH: '/api/places/search',
     NEARBY: '/api/places/nearby',
     TEXT_SEARCH: '/api/places/text',
+    ADDRESS_SEARCH: '/api/places/address',
     PHOTO: '/api/places/photo',
+    GET_TOP: '/api/places/gettopplaces',
   },
   PLANS: {
     ADD_PLACE: (dayId: string) => `/api/plans/day/${dayId}/place`,
     REMOVE_PLACE: (dayId: string, placeId: string) => `/api/plans/day/${dayId}/place/${placeId}`,
+    REORDER: (dayId: string) => `/api/plans/day/${dayId}/reorder`,
   },
   CHATBOT: {
     CHAT: '/api/chatbot/chat',
@@ -79,4 +90,29 @@ export const ENDPOINTS = {
     CANCEL: (orderCode: string) => `/api/payment/${orderCode}/cancel`,
     INFO: (orderCode: string) => `/api/payment/${orderCode}`,
   },
+  WITHDRAWALS: {
+    CREATE: '/api/withdrawals',
+    MY: '/api/withdrawals/my',
+    ADMIN: '/api/withdrawals/admin',
+    ADMIN_REVIEW: (id: string) => `/api/withdrawals/admin/${id}`,
+  },
+  AVT_ITEMS: {
+    LIST: '/api/avatar-items',
+    SHOP: '/api/avatar-items/shop',
+    GET: (id: string) => `/api/avatar-items/${id}`,
+  },
+  CHECKINS: {
+    CREATE:   '/api/checkins',
+    MY:       '/api/checkins/my',
+    FAVORITE: (id: string) => `/api/checkins/${id}/favorite`,
+    DELETE:   (id: string) => `/api/checkins/${id}`,
+  },
+  FRAMES: {
+    LIST: '/api/frames', // Public — lấy danh sách frame đang active
+  },
+  AI: {
+    REARRANGE: '/api/ai/rearrange',
+    AUTO_GENERATE: '/api/ai/auto-generate',
+  },
 };
+
