@@ -12,6 +12,7 @@ import {
   FlatList,
   Animated,
   TextInput,
+  Alert,
 } from 'react-native';
 import { Feather, FontAwesome } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -25,8 +26,11 @@ import { useConfirm } from '@/components/ConfirmProvider';
 import { bookingService } from '@/services/bookingService';
 import { paymentService } from '@/services/paymentService';
 import PayOSWebViewModal from '@/components/PayOSWebViewModal';
+import NotesModal from './NotesModal';
+import BudgetModal from './BudgetModal';
 import { userService, UserProfile } from '@/services/userService';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import Toast from 'react-native-toast-message';
 
 const BRAND = '#4A7CFF';
 const BRAND_LIGHT = '#EBF5FF';
@@ -112,7 +116,7 @@ function SectionHeader({
 }
 
 // ===== MAIN COMPONENT =====
-export default function SummaryTab({ trip, days }: { trip: Trip; days: TripDay[] }) {
+export default function SummaryTab({ trip, days, reviews }: { trip: Trip; days: TripDay[]; reviews?: any[] }) {
   const [destinations, setDestinations] = useState<Destination[]>([]);
   const [loadingDest, setLoadingDest] = useState(true);
   const [loadingTripDetail, setLoadingTripDetail] = useState(false);
@@ -125,6 +129,11 @@ export default function SummaryTab({ trip, days }: { trip: Trip; days: TripDay[]
   const [calendarVisible, setCalendarVisible] = useState(false);
   const [detailVisible, setDetailVisible] = useState(false);
   const [reviewVisible, setReviewVisible] = useState(false);
+  const [tripReviewVisible, setTripReviewVisible] = useState(false);
+  const [tripReviewRating, setTripReviewRating] = useState(0);
+  const [tripReviewComment, setTripReviewComment] = useState('');
+  const [hasExistingTripReview, setHasExistingTripReview] = useState(false);
+  const [submittingTripReview, setSubmittingTripReview] = useState(false);
   const [hotels, setHotels] = useState<Accommodation[]>([]);
   const [loadingHotels, setLoadingHotels] = useState(false);
   const [selectedHotel, setSelectedHotel] = useState<Accommodation | null>(null);
@@ -133,19 +142,64 @@ export default function SummaryTab({ trip, days }: { trip: Trip; days: TripDay[]
   const [bookedRoomTypeId, setBookedRoomTypeId] = useState<string | null>(null);
   const [checkInDate, setCheckInDate] = useState<Date | null>(null);
   const [checkOutDate, setCheckOutDate] = useState<Date | null>(null);
-  const [toastVisible, setToastVisible] = useState(false);
-  const [toastMessage, setToastMessage] = useState('');
-  const toastOpacity = useRef(new Animated.Value(0)).current;
 
   // PayOS states
   const [payosCheckoutUrl, setPayosCheckoutUrl] = useState<string | null>(null);
   const [payosBookingId, setPayosBookingId] = useState<string | null>(null);
   const [payosModalVisible, setPayosModalVisible] = useState(false);
+
+  // Notes and Budget states
+  const [notesModalVisible, setNotesModalVisible] = useState(false);
+  const [budgetModalVisible, setBudgetModalVisible] = useState(false);
+  const [tripNotes, setTripNotes] = useState<string[]>(trip.notes || []);
+  const [tripBudget, setTripBudget] = useState(trip.budget || {
+    accommodation: 0,
+    food: 0,
+    transport: 0,
+    activities: 0
+  });
+
+  const hotelBookedCost = bookedHotel && checkInDate && checkOutDate ?
+    Math.round((checkOutDate.getTime() - checkInDate.getTime()) / (1000 * 60 * 60 * 24) || 1) * bookedHotel.pricePerNight : undefined;
+
+  const handleSaveNotes = async (newNotes: string[]) => {
+    setNotesModalVisible(false);
+    try {
+      await tripService.updateTrip(trip._id, { notes: newNotes });
+      setTripNotes(newNotes);
+      showToast('Đã lưu ghi chú thành công!');
+    } catch (e) {
+      showToast('Lỗi khi lưu ghi chú');
+    }
+  };
+
+  const handleSaveBudget = async (newBudget: any) => {
+    setBudgetModalVisible(false);
+    try {
+      await tripService.updateTrip(trip._id, { budget: newBudget });
+      setTripBudget(newBudget);
+      showToast('Đã lưu ngân sách thành công!');
+    } catch (e) {
+      showToast('Lỗi khi lưu ngân sách');
+    }
+  };
   const [pendingTripUpdate, setPendingTripUpdate] = useState<any>(null);
 
   // Filter & Sort state
   const [searchQuery, setSearchQuery] = useState('');
   const [sortOrder, setSortOrder] = useState<'priceAsc' | 'priceDesc' | 'nameAsc' | 'none'>('none');
+
+  const [salesStats, setSalesStats] = useState<{ totalSales: number; totalRevenue: number } | null>(null);
+
+  useEffect(() => {
+    if (trip.isForSale) {
+      tripService.getTripSalesStats(trip._id).then(res => {
+        if (res && res.success) {
+          setSalesStats({ totalSales: res.totalSales, totalRevenue: res.totalRevenue });
+        }
+      });
+    }
+  }, [trip.isForSale, trip._id]);
 
   useEffect(() => {
     const fetch = async () => {
@@ -165,12 +219,16 @@ export default function SummaryTab({ trip, days }: { trip: Trip; days: TripDay[]
   useEffect(() => {
     if (trip?.accommodation && !bookedHotel) {
       const acc = trip.accommodation;
+      const checkIn = new Date(acc.checkIn);
+      const checkOut = new Date(acc.checkOut);
+      const nights = Math.round((checkOut.getTime() - checkIn.getTime()) / (1000 * 60 * 60 * 24)) || 1;
+      
       setBookedHotel({
         id: acc.hotelId,
         hotelId: acc.hotelId,
         name: acc.hotelName,
         primaryImage: acc.hotelImage || '',
-        pricePerNight: acc.totalPrice,
+        pricePerNight: acc.totalPrice / nights, // Fix: divide by nights to get per-night price
         address: { fullAddress: '' },
         starRating: 4,
         rating: 0,
@@ -180,8 +238,8 @@ export default function SummaryTab({ trip, days }: { trip: Trip; days: TripDay[]
         latitude: '0',
         longitude: '0',
       } as any);
-      setCheckInDate(new Date(acc.checkIn));
-      setCheckOutDate(new Date(acc.checkOut));
+      setCheckInDate(checkIn);
+      setCheckOutDate(checkOut);
       setBookedRoomTypeId(acc.roomTypeId || null);
     }
   }, [trip]);
@@ -236,20 +294,97 @@ export default function SummaryTab({ trip, days }: { trip: Trip; days: TripDay[]
     setTimeout(() => setCalendarVisible(true), 300);
   };
 
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setToastVisible(true);
-    Animated.sequence([
-      Animated.timing(toastOpacity, { toValue: 1, duration: 300, useNativeDriver: true }),
-      Animated.delay(2500),
-      Animated.timing(toastOpacity, { toValue: 0, duration: 300, useNativeDriver: true }),
-    ]).start(() => setToastVisible(false));
+  const showToast = (msg: string, isError = false) => {
+    Toast.show({
+      type: isError ? 'error' : 'success',
+      text1: isError ? 'Lỗi' : 'Thành công',
+      text2: msg,
+    });
   };
 
   const handleWriteReview = (hotel: Accommodation) => {
     setSelectedHotel(hotel);
     setDetailVisible(false);
     setTimeout(() => setReviewVisible(true), 300);
+  };
+
+  const openTripReviewModal = async () => {
+    const myReview = await tripService.getMyItineraryReview(trip._id);
+    if (myReview?.success && myReview.data) {
+      setTripReviewRating(myReview.data.rating || 0);
+      setTripReviewComment(myReview.data.comment || '');
+      setHasExistingTripReview(true);
+    } else {
+      setTripReviewRating(0);
+      setTripReviewComment('');
+      setHasExistingTripReview(false);
+    }
+    setTripReviewVisible(true);
+  };
+
+  const handleDeleteTripReview = async () => {
+    try {
+      Alert.alert(
+        'Xác nhận',
+        'Bạn có chắc chắn muốn xóa đánh giá này?',
+        [
+          { text: 'Hủy', style: 'cancel' },
+          {
+            text: 'Xóa',
+            style: 'destructive',
+            onPress: async () => {
+              setSubmittingTripReview(true);
+              const res = await tripService.deleteItineraryReview(trip._id);
+              if (res?.success) {
+                showToast('Đã xóa đánh giá');
+                setTripReviewVisible(false);
+                setTripReviewRating(0);
+                setTripReviewComment('');
+                setHasExistingTripReview(false);
+              } else {
+                showToast(res?.message || 'Không thể xóa đánh giá', true);
+              }
+              setSubmittingTripReview(false);
+            },
+          },
+        ]
+      );
+    } catch (error) {
+      setSubmittingTripReview(false);
+      showToast('Lỗi khi xóa đánh giá', true);
+    }
+  };
+
+  const submitTripReview = async () => {
+    if (tripReviewRating < 1 || tripReviewRating > 10) {
+      showToast('Vui lòng chọn số sao đánh giá.', true);
+      return;
+    }
+
+    if (!tripReviewComment.trim()) {
+      showToast('Vui lòng nhập nội dung feedback.', true);
+      return;
+    }
+
+    try {
+      setSubmittingTripReview(true);
+      const result = await tripService.submitItineraryReview(trip._id, {
+        rating: tripReviewRating,
+        comment: tripReviewComment.trim()
+      });
+
+      if (result?.success) {
+        setTripReviewVisible(false);
+        showToast('Đã gửi feedback cho lịch trình thành công!');
+        return;
+      }
+
+      showToast(result?.message || 'Không thể gửi feedback.', true);
+    } catch {
+      showToast('Không thể gửi feedback.', true);
+    } finally {
+      setSubmittingTripReview(false);
+    }
   };
 
   const { confirm, alert, confirmDelete } = useConfirm();
@@ -352,27 +487,30 @@ export default function SummaryTab({ trip, days }: { trip: Trip; days: TripDay[]
           paymentMethod: 'credit_card',
         });
 
-        if (bookingResult.success && bookingResult.data?.checkoutUrl) {
-          setPendingTripUpdate({
-            isEditing: false,
-            priceDifference: 0,
-            newTotalPrice,
-            checkIn,
-            checkOut,
-            currentRoomTypeId,
-            selectedHotel,
-          });
-          setPayosCheckoutUrl(bookingResult.data.checkoutUrl);
-          setPayosBookingId(bookingResult.data.bookingId);
-          setPayosModalVisible(true);
-          setIsUpdating(false);
-          return;
-        } else if (!bookingResult.success) {
-          await alert(
-            'Lỗi thanh toán',
-            bookingResult.message || 'Không thể tạo đơn đặt phòng',
-            'error',
-          );
+        if (bookingResult.success) {
+          if (bookingResult.data?.checkoutUrl) {
+            setPendingTripUpdate({
+              isEditing: false,
+              priceDifference: 0,
+              newTotalPrice: bookingResult.data.totalPrice || newTotalPrice,
+              checkIn,
+              checkOut,
+              currentRoomTypeId,
+              selectedHotel
+            });
+            setPayosCheckoutUrl(bookingResult.data.checkoutUrl);
+            setPayosBookingId(bookingResult.data.bookingId);
+            setPayosModalVisible(true);
+            setIsUpdating(false);
+            return;
+          } else {
+            // Thanh toán bằng số dư thành công
+            const actualTotalPrice = bookingResult.data?.totalPrice || newTotalPrice;
+            await executeTripUpdate(checkIn, checkOut, actualTotalPrice, currentRoomTypeId, selectedHotel, false, 0, bookingResult.message);
+            return;
+          }
+        } else {
+          await alert('Lỗi thanh toán', bookingResult.message || 'Không thể tạo đơn đặt phòng', 'error');
           setIsUpdating(false);
           return;
         }
@@ -424,15 +562,7 @@ export default function SummaryTab({ trip, days }: { trip: Trip; days: TripDay[]
     }
   };
 
-  const executeTripUpdate = async (
-    checkIn: Date,
-    checkOut: Date,
-    newTotalPrice: number,
-    currentRoomTypeId: string,
-    sHotel: Accommodation,
-    isEditing: boolean,
-    priceDifference: number,
-  ) => {
+  const executeTripUpdate = async (checkIn: Date, checkOut: Date, newTotalPrice: number, currentRoomTypeId: string, sHotel: Accommodation, isEditing: boolean, priceDifference: number, customMessage?: string) => {
     try {
       setIsUpdating(true);
       // 2. Lưu vào lịch trình chuyến đi (Update Trip)
@@ -452,7 +582,9 @@ export default function SummaryTab({ trip, days }: { trip: Trip; days: TripDay[]
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
         // Hiện Toast thông báo
-        if (isEditing && priceDifference > 0) {
+        if (customMessage) {
+          showToast(customMessage);
+        } else if (isEditing && priceDifference > 0) {
           showToast(`Thanh toán thành công ${formatCurrency(priceDifference)}!`);
         } else if (isEditing) {
           showToast('Cập nhật ngày ở thành công!');
@@ -461,7 +593,8 @@ export default function SummaryTab({ trip, days }: { trip: Trip; days: TripDay[]
         }
 
         // Cập nhật state ngay lập tức từ dữ liệu Server trả về
-        setBookedHotel(sHotel);
+        const actualNights = Math.round((checkOut.getTime() - checkIn.getTime()) / (1000 * 60 * 60 * 24)) || 1;
+        setBookedHotel({ ...sHotel, pricePerNight: newTotalPrice / actualNights });
         setCheckInDate(checkIn);
         setCheckOutDate(checkOut);
         if (currentRoomTypeId && currentRoomTypeId !== 'default') {
@@ -469,6 +602,11 @@ export default function SummaryTab({ trip, days }: { trip: Trip; days: TripDay[]
         }
         setSelectedHotel(null);
         setSelectedRoom(null);
+        
+        // Cập nhật lại ngân sách chỗ ở nếu có
+        const updatedBudget = { ...tripBudget, accommodation: newTotalPrice };
+        setTripBudget(updatedBudget);
+        tripService.updateTrip(trip._id, { budget: updatedBudget }).catch(() => {});
       }
     } catch (error) {
       console.error('Error saving accommodation:', error);
@@ -529,12 +667,19 @@ export default function SummaryTab({ trip, days }: { trip: Trip; days: TripDay[]
   // Open booked hotel detail for viewing
   const handleViewBookedHotel = async () => {
     if (!bookedHotel) return;
+    
+    const hotelIdToFetch = bookedHotel.id || (bookedHotel as any).hotelId;
+    if (!hotelIdToFetch) {
+      alert('Lỗi dữ liệu: Không tìm thấy ID khách sạn đã đặt. Vui lòng thử xóa và đặt lại chỗ ở.');
+      return;
+    }
+    
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
     try {
       // Tải dữ liệu thật từ Server, kèm theo ngày đã đặt
       const fullHotel = await accommodationService.getById(
-        bookedHotel.id || (bookedHotel as any).hotelId,
+        hotelIdToFetch,
         checkInDate?.toISOString(),
         checkOutDate?.toISOString(),
       );
@@ -617,6 +762,44 @@ export default function SummaryTab({ trip, days }: { trip: Trip; days: TripDay[]
 
   return (
     <View style={styles.container}>
+      {/* ===== SALES STATS (OWNER ONLY) ===== */}
+      {trip.isForSale && salesStats && (
+        <View style={styles.card}>
+          <SectionHeader
+            icon="trending-up"
+            title="Thống kê doanh thu"
+          />
+          <View style={styles.statsRow}>
+            <View style={styles.statBox}>
+              <Text style={styles.statLabel}>Lượt bán</Text>
+              <Text style={styles.statValue}>{salesStats.totalSales}</Text>
+            </View>
+            <View style={styles.statDivider} />
+            <View style={styles.statBox}>
+              <Text style={styles.statLabel}>Doanh thu thực nhận</Text>
+              <Text style={[styles.statValue, { color: '#10B981' }]}>{formatCurrency(salesStats.totalRevenue)}</Text>
+            </View>
+          </View>
+        </View>
+      )}
+
+      {trip.isPurchasedClone && (
+        <View style={styles.card}>
+          <SectionHeader icon="message-square" title="Feedback lịch trình đã mua" />
+          <Text style={styles.feedbackHint}>
+            Chia sẻ cảm nhận của bạn để giúp Creator cải thiện chất lượng lịch trình.
+          </Text>
+          <TouchableOpacity
+            style={[styles.actionBtn, { marginTop: 10 }]}
+            activeOpacity={0.8}
+            onPress={openTripReviewModal}
+          >
+            <Feather name="edit-3" size={14} color="#FFF" />
+            <Text style={styles.actionBtnText}>Đánh giá lịch trình này</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
       {/* ===== 1. ACCOMMODATION ===== */}
       <View style={styles.card}>
         <SectionHeader
@@ -638,12 +821,12 @@ export default function SummaryTab({ trip, days }: { trip: Trip; days: TripDay[]
         />
 
         {bookedHotel && checkInDate && checkOutDate ? (
-          /* Booked hotel card — tappable to view detail */
-          <TouchableOpacity
-            style={styles.bookedCard}
-            activeOpacity={0.7}
-            onPress={handleViewBookedHotel}
-          >
+          <>
+            <TouchableOpacity
+              style={styles.bookedCard}
+              activeOpacity={0.7}
+              onPress={handleViewBookedHotel}
+            >
             {bookedHotel.primaryImage && !imgErrors[`hotel-${bookedHotel.hotelId}`] ? (
               <Image
                 source={{ uri: bookedHotel.primaryImage }}
@@ -674,6 +857,18 @@ export default function SummaryTab({ trip, days }: { trip: Trip; days: TripDay[]
             </View>
             <Feather name="chevron-right" size={18} color="#D1D5DB" />
           </TouchableOpacity>
+
+          {getTripStatus(trip.startDate, trip.endDate) === 'Đã hoàn thành' && (
+            <TouchableOpacity
+              style={[styles.actionBtn, { marginTop: 12, backgroundColor: BRAND_LIGHT }]}
+              activeOpacity={0.7}
+              onPress={() => handleWriteReview(bookedHotel)}
+            >
+              <Feather name="edit-3" size={14} color={BRAND} />
+              <Text style={[styles.actionBtnText, { color: BRAND }]}>Đánh giá chỗ ở này</Text>
+            </TouchableOpacity>
+          )}
+        </>
         ) : (
           /* Empty state */
           <View style={styles.emptyState}>
@@ -790,14 +985,17 @@ export default function SummaryTab({ trip, days }: { trip: Trip; days: TripDay[]
         )}
       </View>
 
-      {/* ===== 3. NOTES (individual cards like reference) ===== */}
+      {/* ===== 3. NOTES ===== */}
       <View style={styles.card}>
         <SectionHeader
           icon="file-text"
           title="Ghi chú"
           right={
             <TouchableOpacity
-              onPress={() => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)}
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                setNotesModalVisible(true);
+              }}
               hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
             >
               <Feather name="plus" size={18} color="#9CA3AF" />
@@ -806,18 +1004,18 @@ export default function SummaryTab({ trip, days }: { trip: Trip; days: TripDay[]
         />
 
         <View style={styles.notesList}>
-          {(trip.description
-            ? trip.description.split('\n').filter(Boolean)
-            : [
-                'Đừng quên mang theo áo mưa 🌧️',
-                'Thử các món ăn địa phương tại chợ!',
-                'Đặt vé bảo tàng trước 🎟️',
-              ]
-          ).map((line, i) => (
-            <View key={i} style={styles.noteItem}>
-              <Text style={styles.noteText}>{line}</Text>
+          {tripNotes.length > 0 ? (
+            tripNotes.map((line, i) => (
+              <View key={i} style={styles.noteItem}>
+                <Text style={styles.noteText}>{line}</Text>
+              </View>
+            ))
+          ) : (
+            <View style={styles.emptyState}>
+              <Feather name="file-text" size={24} color="#D1D5DB" />
+              <Text style={styles.emptyHint}>Chưa có ghi chú nào</Text>
             </View>
-          ))}
+          )}
         </View>
       </View>
 
@@ -826,43 +1024,107 @@ export default function SummaryTab({ trip, days }: { trip: Trip; days: TripDay[]
         <SectionHeader
           icon="credit-card"
           title="Ngân sách"
-          right={<Text style={styles.budgetTotal}>${(trip.budget || 180).toLocaleString()}</Text>}
+          right={
+            ((tripBudget.accommodation || 0) + (tripBudget.food || 0) + (tripBudget.transport || 0) + (tripBudget.activities || 0)) > 0 ? (
+              <TouchableOpacity
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  setBudgetModalVisible(true);
+                }}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
+              >
+                <Text style={styles.budgetTotal}>{formatCurrency((tripBudget.accommodation || 0) + (tripBudget.food || 0) + (tripBudget.transport || 0) + (tripBudget.activities || 0))}</Text>
+                <Feather name="edit-3" size={14} color={BRAND} />
+              </TouchableOpacity>
+            ) : undefined
+          }
         />
 
-        <View style={styles.budgetRows}>
-          {trip.budget ? (
-            // User set a budget, but we don't have accurate actual spent tracking yet
-            // Use fallback proportions to make it look active, or you can implement real calc here
-            <>
+        {((tripBudget.accommodation || 0) + (tripBudget.food || 0) + (tripBudget.transport || 0) + (tripBudget.activities || 0)) > 0 ? (
+          <TouchableOpacity activeOpacity={0.7} onPress={() => setBudgetModalVisible(true)}>
+            <View style={styles.budgetRows}>
               <BudgetRow
                 label="Chỗ ở"
-                amount={Math.round(trip.budget * 0.45)}
-                total={trip.budget}
+                amount={tripBudget.accommodation || 0}
+                total={(tripBudget.accommodation || 0) + (tripBudget.food || 0) + (tripBudget.transport || 0) + (tripBudget.activities || 0)}
               />
               <BudgetRow
                 label="Ăn uống"
-                amount={Math.round(trip.budget * 0.25)}
-                total={trip.budget}
+                amount={tripBudget.food || 0}
+                total={(tripBudget.accommodation || 0) + (tripBudget.food || 0) + (tripBudget.transport || 0) + (tripBudget.activities || 0)}
               />
               <BudgetRow
                 label="Di chuyển"
-                amount={Math.round(trip.budget * 0.15)}
-                total={trip.budget}
+                amount={tripBudget.transport || 0}
+                total={(tripBudget.accommodation || 0) + (tripBudget.food || 0) + (tripBudget.transport || 0) + (tripBudget.activities || 0)}
               />
               <BudgetRow
                 label="Hoạt động"
-                amount={Math.round(trip.budget * 0.1)}
-                total={trip.budget}
+                amount={tripBudget.activities || 0}
+                total={(tripBudget.accommodation || 0) + (tripBudget.food || 0) + (tripBudget.transport || 0) + (tripBudget.activities || 0)}
               />
-            </>
+            </View>
+          </TouchableOpacity>
+        ) : (
+          <View style={styles.emptyState}>
+            <View style={styles.emptyIcon}>
+              <Feather name="credit-card" size={24} color="#D1D5DB" />
+            </View>
+            <Text style={styles.emptyTitle}>Chưa lập ngân sách</Text>
+            <Text style={styles.emptyHint}>Lên kế hoạch chi phí cho chuyến đi</Text>
+            <TouchableOpacity
+              style={styles.actionBtn}
+              activeOpacity={0.7}
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                setBudgetModalVisible(true);
+              }}
+            >
+              <Feather name="plus" size={14} color="#FFF" />
+              <Text style={styles.actionBtnText}>Lập ngân sách</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+      </View>
+
+      {/* ===== 5. REVIEWS ===== */}
+      <View style={[styles.card, { marginTop: 16, marginBottom: 24 }]}>
+        <SectionHeader
+          icon="star"
+          title="Đánh giá từ cộng đồng"
+        />
+        <View style={{ marginTop: 12 }}>
+          {reviews && reviews.length > 0 ? (
+            reviews.map((r: any) => {
+              const id = r._id || r.reviewId;
+              const userName = r.userId?.displayName || 'Thành viên OwnTrip';
+              const rating = r.rating ? (r.rating / 2) : 5;
+              const content = r.comment || '';
+              const date = new Date(r.createdAt).toLocaleDateString('vi-VN');
+              const userAvatar = r.userId?.image || 'https://i.pravatar.cc/150?u=' + id;
+
+              return (
+                <View key={id} style={{ marginBottom: 16, borderBottomWidth: 1, borderBottomColor: '#F3F4F6', paddingBottom: 16 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
+                    <Image source={{ uri: userAvatar }} style={{ width: 36, height: 36, borderRadius: 18, marginRight: 12, backgroundColor: '#E5E7EB' }} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 14, fontWeight: '600', color: '#1F2937' }}>{userName}</Text>
+                      <Text style={{ fontSize: 12, color: '#9CA3AF', marginTop: 2 }}>{date}</Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: '#F59E0B', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
+                      <Feather name="star" size={10} color="#FFF" fill="#FFF" />
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFF', marginLeft: 4 }}>{rating}</Text>
+                    </View>
+                  </View>
+                  <Text style={{ fontSize: 14, color: '#4B5563', lineHeight: 20 }}>{content}</Text>
+                </View>
+              );
+            })
           ) : (
-            // No budget set, use completely mock values
-            <>
-              <BudgetRow label="Chỗ ở" amount={85} total={180} />
-              <BudgetRow label="Ăn uống" amount={45} total={180} />
-              <BudgetRow label="Di chuyển" amount={30} total={180} />
-              <BudgetRow label="Hoạt động" amount={20} total={180} />
-            </>
+            <View style={{ alignItems: 'center', paddingVertical: 24 }}>
+              <Feather name="message-square" size={32} color="#D1D5DB" />
+              <Text style={{ fontSize: 14, color: '#6B7280', marginTop: 8 }}>Chưa có đánh giá nào</Text>
+            </View>
           )}
         </View>
       </View>
@@ -1056,6 +1318,84 @@ export default function SummaryTab({ trip, days }: { trip: Trip; days: TripDay[]
         }}
       />
 
+      <Modal
+        visible={tripReviewVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setTripReviewVisible(false)}
+      >
+        <View style={styles.tripReviewOverlay}>
+          <View style={styles.tripReviewCard}>
+            <Text style={styles.tripReviewTitle}>Feedback lịch trình</Text>
+            <Text style={styles.tripReviewSubtitle}>Đánh giá của bạn</Text>
+
+            <View style={styles.tripScoreRow}>
+              {[1, 2, 3, 4, 5].map((star) => (
+                <TouchableOpacity
+                  key={star}
+                  style={{ padding: 4, marginHorizontal: 4 }}
+                  onPress={() => setTripReviewRating(star * 2)}
+                  activeOpacity={0.7}
+                >
+                  <FontAwesome
+                    name={
+                      tripReviewRating >= star * 2
+                        ? 'star'
+                        : tripReviewRating >= star * 2 - 1
+                        ? 'star-half-o'
+                        : 'star-o'
+                    }
+                    size={40}
+                    color={tripReviewRating >= star * 2 - 1 ? '#F59E0B' : '#E5E7EB'}
+                  />
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <TextInput
+              style={styles.tripReviewInput}
+              value={tripReviewComment}
+              onChangeText={setTripReviewComment}
+              multiline
+              numberOfLines={4}
+              maxLength={400}
+              placeholder="Viết cảm nhận của bạn về lịch trình..."
+              placeholderTextColor="#9CA3AF"
+            />
+
+            <View style={styles.tripReviewActions}>
+              {hasExistingTripReview && (
+                <TouchableOpacity
+                  style={[styles.tripReviewCancelBtn, { backgroundColor: '#FEE2E2', borderColor: '#FEE2E2', marginRight: 8 }]}
+                  onPress={handleDeleteTripReview}
+                  disabled={submittingTripReview}
+                >
+                  <Text style={[styles.tripReviewCancelText, { color: '#EF4444' }]}>Xóa</Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                style={styles.tripReviewCancelBtn}
+                onPress={() => setTripReviewVisible(false)}
+                disabled={submittingTripReview}
+              >
+                <Text style={styles.tripReviewCancelText}>Hủy</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.tripReviewSubmitBtn}
+                onPress={submitTripReview}
+                disabled={submittingTripReview}
+              >
+                {submittingTripReview ? (
+                  <ActivityIndicator size="small" color="#FFF" />
+                ) : (
+                  <Text style={styles.tripReviewSubmitText}>{hasExistingTripReview ? 'Lưu cập nhật' : 'Gửi feedback'}</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
       {/* ===== CALENDAR MODAL ===== */}
       {selectedHotel && (
         <StayDatePickerModal
@@ -1074,13 +1414,22 @@ export default function SummaryTab({ trip, days }: { trip: Trip; days: TripDay[]
         />
       )}
 
-      {/* ===== TOAST NOTIFICATION ===== */}
-      {toastVisible && (
-        <Animated.View style={[styles.toastContainer, { opacity: toastOpacity }]}>
-          <Feather name="check-circle" size={18} color="#FFF" style={{ marginRight: 8 }} />
-          <Text style={styles.toastText}>{toastMessage}</Text>
-        </Animated.View>
-      )}
+      {/* ===== CALENDAR MODAL ===== */}
+
+      {/* ===== NOTES & BUDGET MODALS ===== */}
+      <NotesModal
+        visible={notesModalVisible}
+        initialNotes={tripNotes}
+        onClose={() => setNotesModalVisible(false)}
+        onSave={handleSaveNotes}
+      />
+      <BudgetModal
+        visible={budgetModalVisible}
+        initialBudget={tripBudget}
+        hotelBookedCost={hotelBookedCost}
+        onClose={() => setBudgetModalVisible(false)}
+        onSave={handleSaveBudget}
+      />
 
       {/* ===== LOADING OVERLAY ===== */}
       {isUpdating && (
@@ -1174,8 +1523,39 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 4,
   },
-  emptyTitle: { fontSize: 15, fontWeight: '600', color: '#4B5563' },
-  emptyHint: { fontSize: 13, color: '#9CA3AF', textAlign: 'center' },
+  emptyTitle: { fontSize: 16, fontWeight: '600', color: '#1A1A1A', marginBottom: 4 },
+  emptyHint: { fontSize: 13, color: '#9CA3AF', marginBottom: 16, textAlign: 'center' },
+
+  // Stats Card
+  statsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F9FAFB',
+    borderRadius: 12,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: '#F3F4F6',
+  },
+  statBox: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  statDivider: {
+    width: 1,
+    height: '100%',
+    backgroundColor: '#E5E7EB',
+  },
+  statLabel: {
+    fontSize: 13,
+    color: '#6B7280',
+    marginBottom: 4,
+    fontWeight: '500',
+  },
+  statValue: {
+    fontSize: 20,
+    fontWeight: '700',
+    color: '#1A1A1A',
+  },
 
   // Action button
   actionBtn: {
@@ -1472,5 +1852,131 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '600',
     color: '#1A1A1A',
+  },
+
+  // ===== TRIP REVIEW MODAL STYLES =====
+  tripReviewOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+  },
+  tripReviewCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    padding: 24,
+    width: '100%',
+    ...Platform.select({
+      ios: {
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 8 },
+        shadowOpacity: 0.15,
+        shadowRadius: 24,
+      },
+      android: { elevation: 12 },
+    }),
+  },
+  tripReviewTitle: {
+    fontSize: 20,
+    fontWeight: '800',
+    color: '#1A1A1A',
+    textAlign: 'center',
+    marginBottom: 6,
+  },
+  tripReviewSubtitle: {
+    fontSize: 13,
+    color: '#9CA3AF',
+    textAlign: 'center',
+    marginBottom: 20,
+    fontWeight: '500',
+  },
+  tripScoreRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+    marginBottom: 20,
+  },
+  tripScoreChip: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: '#F3F4F6',
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 2,
+    borderColor: 'transparent',
+  },
+  tripScoreChipActive: {
+    backgroundColor: BRAND_LIGHT,
+    borderColor: BRAND,
+  },
+  tripScoreText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#6B7280',
+  },
+  tripScoreTextActive: {
+    color: BRAND,
+  },
+  tripReviewInput: {
+    backgroundColor: '#F9FAFB',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 14,
+    color: '#1A1A1A',
+    textAlignVertical: 'top',
+    minHeight: 100,
+    marginBottom: 20,
+    lineHeight: 20,
+  },
+  tripReviewActions: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  tripReviewCancelBtn: {
+    flex: 1,
+    paddingVertical: 14,
+    borderRadius: 12,
+    backgroundColor: '#F3F4F6',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tripReviewCancelText: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#6B7280',
+  },
+  tripReviewSubmitBtn: {
+    flex: 2,
+    paddingVertical: 14,
+    borderRadius: 12,
+    backgroundColor: BRAND,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...Platform.select({
+      ios: {
+        shadowColor: BRAND,
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.35,
+        shadowRadius: 8,
+      },
+      android: { elevation: 4 },
+    }),
+  },
+  tripReviewSubmitText: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#FFF',
+  },
+  feedbackHint: {
+    fontSize: 13,
+    color: '#6B7280',
+    lineHeight: 20,
+    marginBottom: 4,
   },
 });

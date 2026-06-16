@@ -8,6 +8,7 @@ import {
   Platform,
   ActivityIndicator,
   Linking,
+  TextInput,
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -19,9 +20,13 @@ import Animated, {
   runOnJS,
 } from 'react-native-reanimated';
 import { Trip, TripDay, Destination, tripService } from '@/services/tripService';
+import { aiService } from '@/services/aiService';
+import { placesService } from '@/services/placesService';
 import AddPlaceModal from './AddPlaceModal';
+import PlaceDetailModal from './PlaceDetailModal';
 import { useConfirm } from '@/components/ConfirmProvider';
 import { getDayColor } from './journal/types';
+import * as Speech from 'expo-speech';
 
 const BRAND = '#4A7CFF';
 const BRAND_LIGHT = '#EBF5FF';
@@ -46,7 +51,11 @@ function formatDayDate(dateStr: string): string {
   return `${d.getDate()} ${months[d.getMonth()]}`;
 }
 
-function getTimeOfDay(order: number): { label: string; color: string } {
+function getTimeOfDay(order: number, timeOfDay?: string): { label: string; color: string } {
+  if (timeOfDay === 'morning') return { label: 'Buổi sáng', color: '#F59E0B' };
+  if (timeOfDay === 'afternoon') return { label: 'Buổi chiều', color: '#3B82F6' };
+  if (timeOfDay === 'evening') return { label: 'Buổi tối', color: '#8B5CF6' };
+
   if (order <= 2) return { label: 'Buổi sáng', color: '#F59E0B' };
   if (order <= 4) return { label: 'Buổi chiều', color: '#3B82F6' };
   return { label: 'Buổi tối', color: '#8B5CF6' };
@@ -68,11 +77,20 @@ export default function ItineraryTab({
   const [loading, setLoading] = useState(true);
   const [expandedDays, setExpandedDays] = useState<Record<number, boolean>>({});
   const [imgErrors, setImgErrors] = useState<Record<string, boolean>>({});
+  const [selectedPlace, setSelectedPlace] = useState<any>(null);
+  const [detailVisible, setDetailVisible] = useState(false);
 
   // Add Place Modal state
   const [addModalVisible, setAddModalVisible] = useState(false);
   const [selectedDayId, setSelectedDayId] = useState('');
   const [selectedDayNumber, setSelectedDayNumber] = useState(1);
+
+  // Voice AI State
+  const [isProcessingVoice, setIsProcessingVoice] = useState(false);
+  const [aiText, setAiText] = useState('');
+  
+  // Auto Generate State
+  const [isAutoGenerating, setIsAutoGenerating] = useState(false);
 
   // Swipeable refs
   const swipeableRefs = useRef<Record<string, Swipeable | null>>({});
@@ -191,26 +209,130 @@ export default function ItineraryTab({
         return { ...d, place: { ...d.place, order: newIdx + 1 } };
       });
       setDestinations(updatedDests);
-      
-      // Auto-save to database
-      const dayId = dayDests[0]?.dayId;
-      if (dayId) {
+
+      // Save to backend
+      const targetDayId = dayDests[0]?.dayId;
+      if (targetDayId) {
         try {
-          // Send the newly ordered Document IDs (_id) to the backend
-          const orderedPlaceIds = reordered.map(r => r.place._id);
-          await tripService.reorderPlacesInDay(dayId, orderedPlaceIds);
-          console.log(`Reordered day ${dayNum} successfully`);
-          onRefresh(); // Sync other tabs immediately!
-        } catch (error) {
-          console.error('Failed to auto-save reorder', error);
-          showAlert('Lỗi', 'Không thể lưu thứ tự mới. Vui lòng thử lại.', 'error');
-          // Revert if failed
-          setDestinations(destinations);
+          const orderedPlaceIds = reordered.map((r) => r.place._id);
+          await tripService.reorderPlacesInDay(targetDayId, orderedPlaceIds);
+          onRefresh(); // Refresh parent to synchronize across tabs!
+        } catch (error: any) {
+          const msg = error?.response?.data?.message || 'Không thể lưu thứ tự mới';
+          showAlert('Lỗi', msg, 'error');
         }
       }
     },
-    [destByDay, destinations, showAlert, onRefresh],
+    [destByDay, destinations, onRefresh, showAlert],
   );
+
+  // Auto-Generate Itinerary (Offline/Local logic without AI)
+  const handleAutoGenerateItinerary = async () => {
+    try {
+      setIsAutoGenerating(true);
+      Speech.speak("Đang tự động thiết kế lịch trình...", { language: 'vi-VN' });
+      
+      // 1. Lấy danh sách địa điểm bằng API address theo yêu cầu
+      const query = trip.destination || trip.title;
+      const availablePlaces = await placesService.searchByAddress(query);
+
+      if (!availablePlaces || availablePlaces.length === 0) {
+        Speech.speak("Không tìm thấy địa điểm nào ở khu vực này.", { language: 'vi-VN' });
+        setIsAutoGenerating(false);
+        return;
+      }
+
+      // 2. Phân bổ địa điểm tự động (Mỗi ngày 3-4 địa điểm tùy theo số lượng mảng)
+      // Loại bỏ AI, dùng logic cơ bản: Cắt mảng availablePlaces chia đều cho các ngày
+      let placeIndex = 0;
+      const PLACES_PER_DAY = 3;
+
+      for (const day of days) {
+        // Lấy 3 địa điểm tiếp theo trong danh sách
+        const placesForThisDay = availablePlaces.slice(placeIndex, placeIndex + PLACES_PER_DAY);
+        placeIndex += PLACES_PER_DAY;
+
+        if (placesForThisDay.length === 0) break; // Đã hết địa điểm
+
+        let localIndex = 0;
+        for (const placeData of placesForThisDay) {
+          let timeOfDay: 'morning' | 'afternoon' | 'evening' = 'morning';
+          if (localIndex === 1) timeOfDay = 'afternoon';
+          if (localIndex >= 2) timeOfDay = 'evening';
+
+          await tripService.addPlaceToDay(day.dayId, {
+            placeId: placeData.placeId || (placeData as any)._id,
+            name: placeData.name,
+            address: placeData.address,
+            latitude: placeData.latitude || placeData.location?.lat || 0,
+            longitude: placeData.longitude || placeData.location?.lng || 0,
+            rating: placeData.rating,
+            totalReviews: placeData.totalReviews || placeData.reviewCount,
+            photo: placeData.photo || (placeData.images && placeData.images.length > 0 ? placeData.images[0] : ''),
+            mapUrl: placeData.mapUrl || '',
+            timeOfDay,
+          });
+          localIndex++;
+        }
+      }
+      
+      Speech.speak("Đã hoàn tất việc tự động lên lịch trình.", { language: 'vi-VN' });
+      onRefresh();
+    } catch (error) {
+      console.error("Lỗi khi tự động lên lịch trình:", error);
+      Speech.speak("Đã xảy ra lỗi trong quá trình tự động lên lịch trình.", { language: 'vi-VN' });
+    } finally {
+      setIsAutoGenerating(false);
+    }
+  };
+
+  // Voice AI using Gemini LLM
+  const handleVoiceCommand = async () => {
+    try {
+      setIsProcessingVoice(true);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+
+      const userInput = aiText.trim() || "Trời hôm nay mưa";
+      
+      // Simulate listening...
+      Speech.speak(`Đang nghe... Bạn vừa nói: ${userInput}. Đang nhờ AI xử lý...`, { language: 'vi-VN' });
+      
+      if (days.length === 0) {
+        Speech.speak("Không có lịch trình nào để sắp xếp.", { language: 'vi-VN' });
+        return;
+      }
+
+      // Pick the first day to mock rearrangement
+      const targetDay = days[0];
+      const dayDests = (destByDay[targetDay.day] || []).sort((a, b) => a.place.order - b.place.order);
+      
+      if (dayDests.length < 2) {
+        Speech.speak("Ngày này không đủ địa điểm để sắp xếp lại.", { language: 'vi-VN' });
+        return;
+      }
+
+      // Call the real AI Service
+      const aiResult = await aiService.rearrangeItineraryWithAI(userInput, dayDests);
+
+      if (aiResult && aiResult.orderedPlaceIds) {
+        // Call API to save new order
+        await tripService.reorderPlacesInDay(targetDay.dayId, aiResult.orderedPlaceIds);
+        
+        // Speak the AI's reply
+        Speech.speak(aiResult.replyMessage, { language: 'vi-VN' });
+        
+        setAiText(''); // Clear input after success
+        onRefresh();
+      } else {
+        Speech.speak("Xin lỗi, AI không thể phân tích được yêu cầu này.", { language: 'vi-VN' });
+      }
+    } catch (error) {
+      console.error(error);
+      Speech.speak("Đã xảy ra lỗi khi gọi AI.", { language: 'vi-VN' });
+    } finally {
+      setIsProcessingVoice(false);
+    }
+  };
 
   if (loading) {
     return (
@@ -222,6 +344,24 @@ export default function ItineraryTab({
 
   return (
     <View style={styles.container}>
+      {/* Auto Generate Button */}
+      <View style={styles.autoGenContainer}>
+        <TouchableOpacity 
+          style={[styles.autoGenBtn, isAutoGenerating && styles.autoGenBtnDisabled]} 
+          onPress={handleAutoGenerateItinerary}
+          disabled={isAutoGenerating}
+        >
+          {isAutoGenerating ? (
+            <ActivityIndicator size="small" color="#FFF" />
+          ) : (
+            <Feather name="cpu" size={20} color="#FFF" />
+          )}
+          <Text style={styles.autoGenBtnText}>
+            {isAutoGenerating ? 'Đang thiết kế lịch trình...' : 'Tự động lên lịch trình'}
+          </Text>
+        </TouchableOpacity>
+      </View>
+
       {days.map((day) => {
         const dayDests = (destByDay[day.day] || []).sort((a, b) => a.place.order - b.place.order);
         const isExpanded = expandedDays[day.day] ?? false;
@@ -279,6 +419,10 @@ export default function ItineraryTab({
                       onDragEnd={handleDragEnd}
                       swipeableRefs={swipeableRefs}
                       openSwipeable={openSwipeable}
+                      onPress={(place) => {
+                        setSelectedPlace(place);
+                        setDetailVisible(true);
+                      }}
                     />
                   ))
                 )}
@@ -307,6 +451,38 @@ export default function ItineraryTab({
         tripDestination={trip.destination}
         existingPlaceIds={getExistingPlaceIds(selectedDayNumber)}
         onPlaceAdded={handlePlaceAdded}
+      />
+
+      {/* Floating Voice/Text AI Bar */}
+      <View style={styles.aiInputContainer}>
+        <TextInput
+          style={styles.aiInput}
+          placeholder="Nhập hoặc nói (VD: Trời mưa)..."
+          value={aiText}
+          onChangeText={setAiText}
+          onSubmitEditing={handleVoiceCommand}
+          returnKeyType="send"
+        />
+        <TouchableOpacity 
+          style={[styles.voiceAiBtnSmall, isProcessingVoice && styles.voiceAiBtnActive]}
+          activeOpacity={0.8}
+          onPress={handleVoiceCommand}
+          disabled={isProcessingVoice}
+        >
+          {isProcessingVoice ? (
+            <ActivityIndicator size="small" color="#FFF" />
+          ) : (
+            <Feather name={aiText.trim() ? "send" : "mic"} size={20} color="#FFF" />
+          )}
+        </TouchableOpacity>
+      </View>
+
+      <PlaceDetailModal 
+        isVisible={detailVisible}
+        onClose={() => setDetailVisible(false)}
+        place={selectedPlace}
+        onAdd={() => {}} 
+        showAddButton={false}
       />
     </View>
   );
@@ -470,6 +646,68 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
+  
+  // Voice/Text AI Bar
+  aiInputContainer: {
+    position: 'absolute',
+    bottom: 24,
+    left: 24,
+    right: 24,
+    height: 56,
+    backgroundColor: '#FFF',
+    borderRadius: 28,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 8,
+    paddingLeft: 20,
+    ...Platform.select({
+      ios: {
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.15,
+        shadowRadius: 8,
+      },
+      android: { elevation: 6 },
+    }),
+  },
+  aiInput: {
+    flex: 1,
+    fontSize: 16,
+    fontFamily: 'Inter-Medium',
+  },
+  autoGenContainer: {
+    paddingHorizontal: 20,
+    marginTop: 10,
+    marginBottom: 5,
+  },
+  autoGenBtn: {
+    backgroundColor: '#8B5CF6',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 12,
+    borderRadius: 12,
+    gap: 8,
+  },
+  autoGenBtnDisabled: {
+    opacity: 0.7,
+  },
+  autoGenBtnText: {
+    color: '#FFF',
+    fontSize: 15,
+    fontFamily: 'Inter-SemiBold',
+  },
+  voiceAiBtnSmall: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: '#3B82F6',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  voiceAiBtnActive: {
+    backgroundColor: '#EF4444',
+  },
 });
 
 // ===== DRAGGABLE ACTIVITY ITEM =====
@@ -486,23 +724,15 @@ interface DraggableActivityItemProps {
   onDragEnd: (dayNum: number, fromIdx: number, dy: number) => void;
   swipeableRefs: React.MutableRefObject<Record<string, Swipeable | null>>;
   openSwipeable: React.MutableRefObject<string | null>;
+  onPress: (place: any) => void;
 }
 
 function DraggableActivityItem({
-  dest,
-  idx,
-  isLast,
-  dayNum,
-  dayColor,
-  imgErrors,
-  onImageError,
-  onDelete,
-  onDragStart,
-  onDragEnd,
-  swipeableRefs,
-  openSwipeable,
+  dest, idx, isLast, dayNum, dayColor, imgErrors,
+  onImageError, onDelete, onDragStart, onDragEnd,
+  swipeableRefs, openSwipeable, onPress,
 }: DraggableActivityItemProps) {
-  const tod = getTimeOfDay(dest.place.order);
+  const tod = getTimeOfDay(dest.place.order, dest.place.timeOfDay);
   const hasPhoto = dest.place.photo && !imgErrors[dest.place._id];
 
   const translateY = useSharedValue(0);
@@ -524,7 +754,7 @@ function DraggableActivityItem({
   );
 
   const longPressGesture = Gesture.LongPress()
-    .minDuration(200)
+    .minDuration(150)
     .onStart(() => {
       'worklet';
       isDragging.value = true;
@@ -613,7 +843,7 @@ function DraggableActivityItem({
             activeOpacity={0.7}
             onPress={() => {
               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              if (dest.place.mapUrl) Linking.openURL(dest.place.mapUrl);
+              onPress(dest.place);
             }}
           >
             {/* Drag Handle */}

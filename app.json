@@ -49,6 +49,7 @@
         }
       ],
       "@react-native-community/datetimepicker",
+      "expo-sharing",
       [
         "@rnmapbox/maps",
         {
