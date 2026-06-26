@@ -19,7 +19,7 @@ import {
   Animated,
 } from 'react-native';
 import { Image as ExpoImage } from 'expo-image';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather, MaterialIcons, FontAwesome5 } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { BlurView } from 'expo-blur';
@@ -38,6 +38,8 @@ import { getImageSource } from '@/utils/imageUtils';
 import { decodeJWT } from '@/utils/jwtUtils';
 import { useConfirm } from '@/components/ConfirmProvider';
 import { paymentService } from '@/services/paymentService';
+import { CheckedInPlacesSection } from '@/components/shared/CheckedInPlacesSection';
+import { getTabScreenBottomPadding } from '@/utils/mobileLayout';
 
 const { width } = Dimensions.get('window');
 
@@ -45,6 +47,7 @@ const { width } = Dimensions.get('window');
 
 export default function ProfileScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [trips, setTrips] = useState<Trip[]>([]);
   const [loading, setLoading] = useState(true);
@@ -258,10 +261,10 @@ export default function ProfileScreen() {
         setProfile((prev) =>
           prev
             ? {
-                ...prev,
-                displayName: newDisplayName.trim(),
-                image: finalUrl ? `${finalUrl}?t=${Date.now()}` : prev.image,
-              }
+              ...prev,
+              displayName: newDisplayName.trim(),
+              image: finalUrl ? `${finalUrl}?t=${Date.now()}` : prev.image,
+            }
             : null,
         );
 
@@ -367,6 +370,62 @@ export default function ProfileScreen() {
     setEditModalVisible(true);
   };
 
+  const handleEquip = async (item: any) => {
+    if (!profile?.userId) return;
+
+    try {
+      if (item.type === 'avatar') {
+        const confirmed = await showConfirm(
+          'Đổi ảnh đại diện',
+          `Bạn có muốn sử dụng "${item.name}" làm ảnh đại diện không?`,
+          'Đồng ý'
+        );
+
+        if (confirmed) {
+          setIsUpdating(true);
+          const success = await userService.updateProfile(profile.userId, {
+            image: item.image
+          });
+
+          if (success) {
+            showToast("Đã thay đổi ảnh đại diện");
+            loadData();
+          } else {
+            showAlert("Lỗi", "Không thể cập nhật ảnh đại diện", "error");
+          }
+        }
+      } else if (item.type === 'frame') {
+        const isCurrentFrame = profile.avatarFrame === item.image;
+        const confirmed = await showConfirm(
+          isCurrentFrame ? 'Gỡ khung ảnh' : 'Sử dụng khung ảnh',
+          isCurrentFrame ? `Bạn có muốn gỡ khung "${item.name}" không?` : `Bạn có muốn sử dụng khung "${item.name}" cho ảnh đại diện không?`,
+          'Đồng ý'
+        );
+
+        if (confirmed) {
+          setIsUpdating(true);
+          const success = await userService.updateProfile(profile.userId, {
+            avatarFrame: isCurrentFrame ? '' : item.image
+          });
+
+          if (success) {
+            showToast(isCurrentFrame ? "Đã gỡ khung ảnh" : "Đã áp dụng khung ảnh");
+            loadData();
+          } else {
+            showAlert("Lỗi", "Không thể cập nhật khung ảnh", "error");
+          }
+        }
+      } else {
+        showAlert("Thông báo", "Tính năng này sẽ sớm ra mắt!", "info");
+      }
+    } catch (error) {
+      console.error(error);
+      showAlert("Lỗi", "Đã có lỗi xảy ra", "error");
+    } finally {
+      setIsUpdating(false);
+    }
+  };
+
   if (loading) {
     return (
       <View style={styles.loadingContainer}>
@@ -381,6 +440,7 @@ export default function ProfileScreen() {
 
       <ScrollView
         showsVerticalScrollIndicator={false}
+        contentContainerStyle={{ paddingBottom: getTabScreenBottomPadding(insets.bottom) }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
       >
         {/* Header Background */}
@@ -404,6 +464,13 @@ export default function ProfileScreen() {
           {/* Profile Card */}
           <View style={styles.profileCard}>
             <View style={styles.avatarContainer}>
+              {profile?.avatarFrame ? (
+                <ExpoImage
+                  source={getImageSource(profile.avatarFrame)}
+                  style={styles.avatarFrame}
+                  contentFit="contain"
+                />
+              ) : null}
               <ExpoImage
                 source={getImageSource(profile?.image || 'https://i.pravatar.cc/300')}
                 style={styles.avatar}
@@ -439,20 +506,32 @@ export default function ProfileScreen() {
                 <Text style={styles.assetValue} numberOfLines={1}>
                   {profile?.balance?.toLocaleString() || 0}đ
                 </Text>
-                <TouchableOpacity
-                  style={[styles.topUpMiniBtn, { marginTop: 4, alignSelf: 'flex-start' }]}
-                  onPress={() => setTopUpAmountModal(true)}
-                  disabled={isToppingUp}
-                >
-                  {isToppingUp ? (
-                    <ActivityIndicator size="small" color="#005CB8" />
-                  ) : (
-                    <>
-                      <Feather name="plus-circle" size={12} color="#005CB8" />
-                      <Text style={styles.topUpText}>Nạp tiền</Text>
-                    </>
+                <View style={{ flexDirection: 'column', gap: 6, marginTop: 8 }}>
+                  <TouchableOpacity
+                    style={[styles.topUpMiniBtn, { alignSelf: 'flex-start' }]}
+                    onPress={() => setTopUpAmountModal(true)}
+                    disabled={isToppingUp}
+                  >
+                    {isToppingUp ? (
+                      <ActivityIndicator size="small" color="#005CB8" />
+                    ) : (
+                      <>
+                        <Feather name="plus-circle" size={12} color="#005CB8" />
+                        <Text style={styles.topUpText}>Nạp tiền</Text>
+                      </>
+                    )}
+                  </TouchableOpacity>
+
+                  {profile?.role === 'creator' && (
+                    <TouchableOpacity
+                      style={[styles.withdrawMiniBtn, { alignSelf: 'flex-start' }]}
+                      onPress={() => router.push('/wallet')}
+                    >
+                      <Feather name="download" size={12} color="#0A7D32" />
+                      <Text style={styles.withdrawText}>Rút tiền</Text>
+                    </TouchableOpacity>
                   )}
-                </TouchableOpacity>
+                </View>
               </View>
             </View>
 
@@ -470,6 +549,9 @@ export default function ProfileScreen() {
               </View>
             </View>
           </View>
+
+          {/* Checked-in Places Section */}
+          <CheckedInPlacesSection />
 
           {/* Trips Section */}
           <View style={styles.sectionHeader}>
@@ -498,7 +580,7 @@ export default function ProfileScreen() {
                   <ExpoImage
                     source={getImageSource(
                       trip.provinceImage ||
-                        'https://images.unsplash.com/photo-1528127269322-539801943592?q=80&w=800',
+                      'https://images.unsplash.com/photo-1528127269322-539801943592?q=80&w=800',
                     )}
                     style={styles.tripImage}
                     contentFit="cover"
@@ -541,7 +623,12 @@ export default function ProfileScreen() {
               style={styles.inventoryScroll}
             >
               {profile.inventory.map((item, index) => (
-                <View key={index} style={styles.inventoryItemCard}>
+                <TouchableOpacity
+                  key={index}
+                  style={styles.inventoryItemCard}
+                  onPress={() => handleEquip(item)}
+                  activeOpacity={0.7}
+                >
                   <View style={styles.inventoryImageWrap}>
                     <ExpoImage
                       source={getImageSource(item.image)}
@@ -555,7 +642,7 @@ export default function ProfileScreen() {
                   <View style={styles.inventoryBadge}>
                     <Text style={styles.inventoryBadgeText}>{item.type.toUpperCase()}</Text>
                   </View>
-                </View>
+                </TouchableOpacity>
               ))}
             </ScrollView>
           )}
@@ -574,6 +661,46 @@ export default function ProfileScreen() {
                 <Feather name="chevron-right" size={20} color="#CBD5E0" />
               </TouchableOpacity>
             )}
+
+            {(profile?.role === 'user' || profile?.role === 'creator') && (
+              <TouchableOpacity
+                style={styles.settingItem}
+                onPress={() => router.push('/creator-upgrade')}
+              >
+                <View style={[styles.settingIcon, { backgroundColor: '#FEF3C7' }]}>
+                  <Feather name="star" size={16} color="#F59E0B" />
+                </View>
+                <Text style={styles.settingLabel}>{profile?.role === 'creator' ? 'Gia hạn gói Creator' : 'Trở thành Creator'}</Text>
+                <Feather name="chevron-right" size={20} color="#CBD5E0" />
+              </TouchableOpacity>
+            )}
+
+            {profile?.role === 'creator' && (
+              <TouchableOpacity
+                style={styles.settingItem}
+                onPress={() => router.push('/wallet')}
+              >
+                <View style={[styles.settingIcon, { backgroundColor: '#EBF4FF' }]}>
+                  <FontAwesome5 name="wallet" size={16} color="#2563EB" />
+                </View>
+                <Text style={styles.settingLabel}>Ví Creator và rút tiền</Text>
+                <Feather name="chevron-right" size={20} color="#CBD5E0" />
+              </TouchableOpacity>
+            )}
+
+            {profile?.role === 'user' && (
+              <TouchableOpacity
+                style={styles.settingItem}
+                onPress={() => router.push('/hotel-owner-registration')}
+              >
+                <View style={[styles.settingIcon, { backgroundColor: '#EBF4FF' }]}>
+                  <FontAwesome5 name="handshake" size={16} color="#007AFF" />
+                </View>
+                <Text style={styles.settingLabel}>Đăng ký làm đối tác</Text>
+                <Feather name="chevron-right" size={20} color="#CBD5E0" />
+              </TouchableOpacity>
+            )}
+
 
             <TouchableOpacity
               style={styles.settingItem}
@@ -602,7 +729,6 @@ export default function ProfileScreen() {
             </View>
           </View>
 
-          <View style={{ height: 100 }} />
         </View>
       </ScrollView>
 
@@ -622,6 +748,13 @@ export default function ProfileScreen() {
               <Text style={styles.modalTitle}>Chỉnh sửa hồ sơ</Text>
 
               <View style={styles.modalAvatarContainer}>
+                {profile?.avatarFrame ? (
+                  <ExpoImage
+                    source={getImageSource(profile.avatarFrame)}
+                    style={styles.modalAvatarFrame}
+                    contentFit="contain"
+                  />
+                ) : null}
                 <Image
                   source={getImageSource(newImage || 'https://i.pravatar.cc/300')}
                   style={styles.modalAvatar}
@@ -945,14 +1078,25 @@ const styles = StyleSheet.create({
   },
   avatarContainer: {
     position: 'relative',
+    width: 120,
+    height: 120,
+    justifyContent: 'center',
+    alignItems: 'center',
     marginBottom: 16,
   },
   avatar: {
-    width: 100,
-    height: 100,
-    borderRadius: 50,
-    borderWidth: 4,
+    width: 90,
+    height: 90,
+    borderRadius: 45,
+    borderWidth: 3,
     borderColor: '#FFF',
+    zIndex: 2,
+  },
+  avatarFrame: {
+    position: 'absolute',
+    width: 130,
+    height: 130,
+    zIndex: 1,
   },
   verifiedBadge: {
     position: 'absolute',
@@ -1038,15 +1182,29 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: 'rgba(0, 92, 184, 0.1)',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
     borderRadius: 6,
     gap: 4,
   },
   topUpText: {
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '700',
     color: '#005CB8',
+  },
+  withdrawMiniBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#E8F7EE',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    gap: 4,
+  },
+  withdrawText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#0A7D32',
   },
   assetDivider: {
     width: 1,
@@ -1268,15 +1426,27 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   modalAvatarContainer: {
+    width: 100,
+    height: 100,
+    justifyContent: 'center',
     alignItems: 'center',
+    alignSelf: 'center',
     marginBottom: 20,
+    position: 'relative',
   },
   modalAvatar: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
-    borderWidth: 3,
+    width: 76,
+    height: 76,
+    borderRadius: 38,
+    borderWidth: 2,
     borderColor: '#F1F5F9',
+    zIndex: 2,
+  },
+  modalAvatarFrame: {
+    position: 'absolute',
+    width: 110,
+    height: 110,
+    zIndex: 1,
   },
   editInputGroup: {
     marginBottom: 24,

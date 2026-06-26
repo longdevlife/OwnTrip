@@ -1,4 +1,5 @@
 import axios from 'axios';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { API_CONFIG } from '../constants/api';
 
 const axiosClient = axios.create({
@@ -12,7 +13,6 @@ const axiosClient = axios.create({
 // Request Interceptor: Tự gắn token vào header
 axiosClient.interceptors.request.use(
   async (config) => {
-    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
     const token = await AsyncStorage.getItem('token');
     if (token && config.headers) {
       config.headers.Authorization = `Bearer ${token}`;
@@ -28,18 +28,24 @@ axiosClient.interceptors.response.use(
   async (error) => {
     if (error.response) {
       const { status, data } = error.response;
+      const code = data?.code;
 
       if (status === 429) {
         // API quota hết — chỉ warn, không error đỏ
         console.warn(`⚠️ API quota exceeded [429]:`, data?.message || 'Rate limited');
+      } else if (status === 409 && code === 'already_checked_in') {
+        // Expected domain response: handled by the check-in UI.
       } else if (status === 401 || status === 403) {
         console.warn('🔒 Token hết hạn hoặc bị từ chối! Đang xóa token...');
         try {
-          const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
           await AsyncStorage.removeItem('token');
         } catch (e) {
           console.error('Error clearing token:', e);
         }
+      } else if (status === 500) {
+        console.warn(`⚠️ API Error [${status}]:`, data);
+      } else if (code) {
+        console.warn(`API handled response [${status}]:`, code);
       } else {
         console.error(`API Error [${status}]:`, data);
       }

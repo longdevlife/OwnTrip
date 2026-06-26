@@ -15,17 +15,22 @@ import {
   Animated,
   TextInput,
   FlatList,
+  Alert,
 } from 'react-native';
 import { Image as ExpoImage } from 'expo-image';
 import { useRouter, useFocusEffect } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { placesService, Place } from '../../services/placesService';
 import { tripService, Trip, TripDetailResponse } from '../../services/tripService';
 import { userService, UserProfile } from '../../services/userService';
 import { notificationService, Notification } from '../../services/notificationService';
-import { getImageSource } from '../../utils/imageUtils';
+import { getImageSource, isRenderableImageUri } from '../../utils/imageUtils';
+import * as Haptics from 'expo-haptics';
+import Toast from 'react-native-toast-message';
+import PayOSWebViewModal from '../../components/PayOSWebViewModal';
+import { getTabScreenBottomPadding } from '../../utils/mobileLayout';
 
 const MOCK_TRIP_REVIEWS = [
   {
@@ -76,12 +81,14 @@ const MOCK_REVIEWS = [
 
 export default function HomeScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const [trendingPlaces, setTrendingPlaces] = useState<Place[]>([]);
   const [recommendedTrips, setRecommendedTrips] = useState<Trip[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingTrips, setLoadingTrips] = useState(true);
   const [selectedPlace, setSelectedPlace] = useState<Place | null>(null);
   const [currentPhotoIndex, setCurrentPhotoIndex] = useState(0);
+  const [failedPlacePhotoUris, setFailedPlacePhotoUris] = useState<string[]>([]);
 
   const [selectedTripDetail, setSelectedTripDetail] = useState<TripDetailResponse | null>(null);
   const [loadingTripDetail, setLoadingTripDetail] = useState(false);
@@ -90,9 +97,26 @@ export default function HomeScreen() {
   const [isNotifModalVisible, setIsNotifModalVisible] = useState(false);
   const [selectedNotifForDetail, setSelectedNotifForDetail] = useState<Notification | null>(null);
 
+  const [payosModalVisible, setPayosModalVisible] = useState(false);
+  const [payosCheckoutUrl, setPayosCheckoutUrl] = useState('');
+  const [payosTripId, setPayosTripId] = useState('');
+  const [payosOrderCode, setPayosOrderCode] = useState('');
+
   const { width } = Dimensions.get('window');
 
   const scrollX = useRef(new Animated.Value(0)).current;
+  const selectedPlacePhotoUris = selectedPlace
+    ? Array.from(
+        new Set(
+          [
+            ...(Array.isArray(selectedPlace.photos) ? selectedPlace.photos : []),
+            selectedPlace.photo,
+          ]
+            .filter(isRenderableImageUri)
+            .map((uri) => uri.trim()),
+        ),
+      ).filter((uri) => !failedPlacePhotoUris.includes(uri))
+    : [];
   const scrollViewRef = useRef<any>(null);
   const [isLooping, setIsLooping] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -110,7 +134,7 @@ export default function HomeScreen() {
       const fetchTrending = async () => {
         try {
           setLoading(true);
-          const places = await placesService.searchTrending();
+          const places = await placesService.getTopPlaces();
 
           // Strictly filter: Must have BOTH 'photo' AND 'photos' array populated
           const placesWithPhotos = (places || []).filter(
@@ -132,7 +156,7 @@ export default function HomeScreen() {
       const fetchTrips = async () => {
         try {
           setLoadingTrips(true);
-          const trips = await tripService.getPublishedTrips(1, 10);
+          const trips = await tripService.getMarketplaceTrips(1, 10);
           // Strictly filter: Only keep trips with images
           const tripsWithImages = (trips || []).filter(
             (t) => getImageSource(t.provinceImage) !== null,
@@ -176,8 +200,14 @@ export default function HomeScreen() {
   const handleTripPress = async (id: string) => {
     setLoadingTripDetail(true);
     try {
-      const detail = await tripService.getTripById(id);
+      const detail = await tripService.getTripPreview(id);
       if (detail) {
+        const userId = await AsyncStorage.getItem('userId');
+        if (detail.trip.userId === userId) {
+          // If own trip, go straight to editable details
+          router.push(`/trip/${id}` as any);
+          return;
+        }
         setSelectedTripDetail(detail);
       }
     } finally {
@@ -202,6 +232,45 @@ export default function HomeScreen() {
   };
 
   const hasUnread = notifications.some((n) => !n.isRead);
+
+  const handleDeleteMarketplaceReview = (tripId: string) => {
+    Alert.alert('Xác nhận', 'Bạn có chắc chắn muốn xóa đánh giá này?', [
+      { text: 'Hủy', style: 'cancel' },
+      {
+        text: 'Xóa',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            const res = await tripService.deleteItineraryReview(tripId);
+            if (res?.success) {
+              // Refresh the modal data
+              const updated = await tripService.getTripPreview(tripId);
+              if (updated) {
+                setSelectedTripDetail(updated);
+              }
+              Toast.show({
+                type: 'success',
+                text1: 'Thành công',
+                text2: 'Đã xóa đánh giá',
+              });
+            } else {
+              Toast.show({
+                type: 'error',
+                text1: 'Lỗi',
+                text2: res?.message || 'Không thể xóa đánh giá',
+              });
+            }
+          } catch (error) {
+            Toast.show({
+              type: 'error',
+              text1: 'Lỗi',
+              text2: 'Lỗi khi xóa đánh giá',
+            });
+          }
+        },
+      },
+    ]);
+  };
 
   const handleSearch = async (text: string) => {
     setSearchQuery(text);
@@ -229,7 +298,10 @@ export default function HomeScreen() {
       <StatusBar barStyle="dark-content" backgroundColor="#FAFBFC" />
       <ScrollView
         style={styles.scrollView}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: getTabScreenBottomPadding(insets.bottom) },
+        ]}
         showsVerticalScrollIndicator={false}
       >
         {/* Header */}
@@ -370,6 +442,7 @@ export default function HomeScreen() {
                       onPress={() => {
                         setSelectedPlace(place);
                         setCurrentPhotoIndex(0);
+                        setFailedPlacePhotoUris([]);
                       }}
                     >
                       <View style={styles.trendingImageWrapper}>
@@ -420,7 +493,7 @@ export default function HomeScreen() {
 
         {/* Lịch trình gợi ý */}
         <View style={[styles.sectionHeader, { marginTop: 32 }]}>
-          <Text style={styles.sectionTitle}>Lịch trình gợi ý</Text>
+          <Text style={styles.sectionTitle}>Lịch trình nổi bật</Text>
           <Text style={styles.viewAll}>Xem tất cả &gt;</Text>
         </View>
 
@@ -449,8 +522,17 @@ export default function HomeScreen() {
 
                 {/* Gradient-like Overlay for text legibility */}
                 <View style={styles.tripOverlay}>
-                  <View style={styles.tripBadge}>
-                    <Text style={styles.tripBadgeText}>{trip.totalDays} Ngày</Text>
+                  <View
+                    style={{ flexDirection: 'row', justifyContent: 'space-between', width: '100%' }}
+                  >
+                    <View style={styles.tripBadge}>
+                      <Text style={styles.tripBadgeText}>{trip.totalDays} Ngày</Text>
+                    </View>
+                    {trip.isTrusted ? (
+                      <View style={styles.trustedBadge}>
+                        <Text style={styles.trustedBadgeText}>🛡️ Trusted</Text>
+                      </View>
+                    ) : null}
                   </View>
 
                   <View style={styles.tripInfo}>
@@ -462,6 +544,18 @@ export default function HomeScreen() {
                       <Text style={styles.tripLocationText} numberOfLines={1}>
                         {trip.destination}
                       </Text>
+                    </View>
+                    <View style={styles.tripMarketplaceRow}>
+                      <Text style={styles.tripPriceText}>
+                        {trip.price ? `${trip.price.toLocaleString('vi-VN')}đ` : 'Miễn phí'}
+                      </Text>
+                      <View style={styles.tripRatingBox}>
+                        <Feather name="star" size={12} color="#FFD700" fill="#FFD700" />
+                        <Text style={styles.tripRatingText}>
+                          {trip.averageRating ? (trip.averageRating / 2).toFixed(1) : '5.0'} (
+                          {trip.soldCount || 0} đã bán)
+                        </Text>
+                      </View>
                     </View>
                   </View>
                 </View>
@@ -492,7 +586,7 @@ export default function HomeScreen() {
               >
                 {/* Image Gallery */}
                 <View style={styles.modalGallery}>
-                  {selectedPlace.photos && selectedPlace.photos.length > 0 ? (
+                  {selectedPlacePhotoUris.length > 0 ? (
                     <ScrollView
                       horizontal
                       pagingEnabled
@@ -509,21 +603,23 @@ export default function HomeScreen() {
                         }
                       }}
                     >
-                      {selectedPlace.photos.map((photoUrl, index) => (
+                      {selectedPlacePhotoUris.map((photoUrl, index) => (
                         <ExpoImage
-                          key={index}
+                          key={photoUrl}
                           source={getImageSource(photoUrl)}
                           style={[styles.modalImage, { width }]}
                           contentFit="cover"
+                          onError={() => {
+                            setFailedPlacePhotoUris((prev) =>
+                              prev.includes(photoUrl) ? prev : [...prev, photoUrl],
+                            );
+                            if (currentPhotoIndex === index) {
+                              setCurrentPhotoIndex(0);
+                            }
+                          }}
                         />
                       ))}
                     </ScrollView>
-                  ) : selectedPlace.photo ? (
-                    <ExpoImage
-                      source={getImageSource(selectedPlace.photo)}
-                      style={[styles.modalImage, { width }]}
-                      contentFit="cover"
-                    />
                   ) : (
                     <View style={[styles.modalImage, styles.modalImagePlaceholder, { width }]}>
                       <Feather name="image" size={48} color="#CBD5E0" />
@@ -536,10 +632,12 @@ export default function HomeScreen() {
                   >
                     <Feather name="x" size={24} color="#FFF" />
                   </TouchableOpacity>
-                  {selectedPlace.photos && selectedPlace.photos.length > 1 && (
+                  {selectedPlacePhotoUris.length > 1 && (
                     <View style={styles.galleryBadge}>
                       <Text style={styles.galleryBadgeText}>
-                        {currentPhotoIndex + 1}/{selectedPlace.photos.length}
+                        {`${Math.min(currentPhotoIndex + 1, selectedPlacePhotoUris.length)}/${
+                          selectedPlacePhotoUris.length
+                        }`}
                       </Text>
                     </View>
                   )}
@@ -576,7 +674,7 @@ export default function HomeScreen() {
                     <View style={styles.statDivider} />
                     <View style={styles.statItem}>
                       <Feather name="camera" size={16} color="#4A7CFF" />
-                      <Text style={styles.statValue}>{selectedPlace.photos?.length || 1}</Text>
+                      <Text style={styles.statValue}>{selectedPlacePhotoUris.length}</Text>
                       <Text style={styles.statLabel}>Ảnh</Text>
                     </View>
                   </View>
@@ -675,167 +773,365 @@ export default function HomeScreen() {
               </View>
             ) : (
               selectedTripDetail && (
-                <ScrollView
-                  showsVerticalScrollIndicator={false}
-                  contentContainerStyle={{ paddingBottom: 40 }}
-                >
-                  {/* Header Image */}
-                  <View style={[styles.modalGallery, { height: 260 }]}>
-                    <ExpoImage
-                      source={getImageSource(
-                        selectedTripDetail.trip.provinceImage ||
-                          'https://images.unsplash.com/photo-1503220317375-aaad61436b1b?auto=format&fit=crop&q=80&w=800',
-                      )}
-                      style={[styles.modalImage, { width, height: 260 }]}
-                      contentFit="cover"
-                    />
-                    <TouchableOpacity
-                      style={styles.modalCloseButton}
-                      onPress={() => setSelectedTripDetail(null)}
-                    >
-                      <Feather name="x" size={24} color="#FFF" />
-                    </TouchableOpacity>
-                  </View>
-
-                  {/* Body Details */}
-                  <View style={[styles.modalInfoContent, { paddingTop: 28 }]}>
-                    <View style={styles.tripDetailHeader}>
-                      <Text style={styles.tripDetailTitle}>{selectedTripDetail.trip.title}</Text>
-                      <View style={styles.tripDetailMeta}>
-                        <View style={styles.metaBadge}>
-                          <Feather name="map-pin" size={12} color="#4A7CFF" />
-                          <Text style={styles.metaBadgeText}>
-                            {selectedTripDetail.trip.destination}
-                          </Text>
-                        </View>
-                        <View style={[styles.metaBadge, { backgroundColor: '#FFF5F5' }]}>
-                          <Feather name="clock" size={12} color="#FF4D4D" />
-                          <Text style={[styles.metaBadgeText, { color: '#FF4D4D' }]}>
-                            {selectedTripDetail.trip.totalDays} Ngày
-                          </Text>
-                        </View>
-                      </View>
-                    </View>
-
-                    <View style={styles.modalSection}>
-                      <View style={styles.sectionHeaderRow}>
-                        <View style={styles.sectionIconBox}>
-                          <Feather name="align-left" size={16} color="#4A7CFF" />
-                        </View>
-                        <Text style={styles.modalSectionTitle}>Giới thiệu</Text>
-                      </View>
-                      <Text style={styles.modalSectionText}>
-                        {selectedTripDetail.trip.description ||
-                          'Khám phá hành trình tuyệt vời này với những trải nghiệm thú vị và điểm đến độc đáo.'}
-                      </Text>
-                    </View>
-
-                    <View style={styles.modalDivider} />
-
-                    {/* Plan Itinerary */}
-                    <View style={styles.modalSection}>
-                      <View style={styles.sectionHeaderRow}>
-                        <View style={styles.sectionIconBox}>
-                          <Feather name="calendar" size={16} color="#4A7CFF" />
-                        </View>
-                        <Text style={styles.modalSectionTitle}>Lịch trình chi tiết</Text>
-                      </View>
-
-                      {selectedTripDetail.days.length === 0 ? (
-                        <View style={styles.emptyStateContainer}>
-                          <Feather name="info" size={24} color="#A0AEC0" />
-                          <Text style={styles.emptyStateText}>Chưa có lịch trình cụ thể.</Text>
-                        </View>
-                      ) : (
-                        <View style={styles.timelineContainer}>
-                          {selectedTripDetail.days.map((dayPlan, index) => (
-                            <View key={index} style={styles.timelineItem}>
-                              <View style={styles.timelineLeft}>
-                                <View style={styles.timelineDot} />
-                                {index < selectedTripDetail.days.length - 1 && (
-                                  <View style={styles.timelineLine} />
-                                )}
-                              </View>
-                              <View style={styles.timelineRight}>
-                                <View style={styles.dayCard}>
-                                  <View style={styles.dayCardHeader}>
-                                    <Text style={styles.dayNumberText}>NGÀY {dayPlan.day}</Text>
-                                    <Text style={styles.dayStatusText}>
-                                      {dayPlan.places && dayPlan.places.length > 0
-                                        ? `${dayPlan.places.length} địa điểm`
-                                        : 'Ngày tự do'}
-                                    </Text>
-                                  </View>
-                                  {dayPlan.places && dayPlan.places.length > 0 && (
-                                    <View style={styles.dayPlacesList}>
-                                      {dayPlan.places.map((p, pIdx) => (
-                                        <View
-                                          key={pIdx}
-                                          style={
-                                            pIdx === 0 ? styles.firstPlaceItem : styles.placeItem
-                                          }
-                                        >
-                                          <View style={styles.placeDot} />
-                                          <Text style={styles.placeNameText}>
-                                            {p.name || 'Địa điểm tham quan'}
-                                          </Text>
-                                        </View>
-                                      ))}
-                                    </View>
-                                  )}
-                                </View>
-                              </View>
-                            </View>
-                          ))}
-                        </View>
-                      )}
-                    </View>
-
-                    <View style={styles.modalDivider} />
-
-                    {/* Trip Reviews Section */}
-                    <View style={styles.reviewsSection}>
-                      <View style={styles.reviewsHeader}>
-                        <Text style={styles.reviewsTitle}>Đánh giá lịch trình</Text>
-                        <View style={styles.tripRatingSummary}>
-                          <Feather name="star" size={14} color="#ECC94B" fill="#ECC94B" />
-                          <Text style={styles.tripRatingScore}>5.0</Text>
-                          <Text style={styles.tripRatingCount}>(24)</Text>
-                        </View>
-                      </View>
-
-                      {MOCK_TRIP_REVIEWS.map((review) => (
-                        <View key={review.id} style={styles.reviewItem}>
-                          <View style={styles.reviewUserRow}>
-                            <ExpoImage
-                              source={getImageSource(review.userAvatar)}
-                              style={styles.reviewAvatar}
-                              contentFit="cover"
-                            />
-                            <View style={styles.reviewUserInfo}>
-                              <Text style={styles.reviewUserName}>{review.userName}</Text>
-                              <Text style={styles.reviewDate}>{review.date}</Text>
-                            </View>
-                            <View style={styles.reviewRatingBadge}>
-                              <Feather name="star" size={10} color="#FFF" fill="#FFF" />
-                              <Text style={styles.reviewRatingText}>{review.rating}</Text>
-                            </View>
-                          </View>
-                          <Text style={styles.reviewContent}>{review.content}</Text>
-                        </View>
-                      ))}
-
-                      <TouchableOpacity style={styles.viewAllReviewsButton}>
-                        <Text style={styles.viewAllReviewsText}>Xem tất cả đánh giá</Text>
+                <>
+                  <ScrollView
+                    showsVerticalScrollIndicator={false}
+                    contentContainerStyle={{ paddingBottom: 40 }}
+                  >
+                    {/* Header Image */}
+                    <View style={[styles.modalGallery, { height: 260 }]}>
+                      <ExpoImage
+                        source={getImageSource(
+                          selectedTripDetail.trip.provinceImage ||
+                            'https://images.unsplash.com/photo-1503220317375-aaad61436b1b?auto=format&fit=crop&q=80&w=800',
+                        )}
+                        style={[styles.modalImage, { width, height: 260 }]}
+                        contentFit="cover"
+                      />
+                      <TouchableOpacity
+                        style={styles.modalCloseButton}
+                        onPress={() => setSelectedTripDetail(null)}
+                      >
+                        <Feather name="x" size={24} color="#FFF" />
                       </TouchableOpacity>
                     </View>
+
+                    {/* Body Details */}
+                    <View style={[styles.modalInfoContent, { paddingTop: 28 }]}>
+                      <View style={styles.tripDetailHeader}>
+                        <Text style={styles.tripDetailTitle}>{selectedTripDetail.trip.title}</Text>
+                        <View style={styles.tripDetailMeta}>
+                          <View style={styles.metaBadge}>
+                            <Feather name="map-pin" size={12} color="#4A7CFF" />
+                            <Text style={styles.metaBadgeText}>
+                              {selectedTripDetail.trip.destination}
+                            </Text>
+                          </View>
+                          <View style={[styles.metaBadge, { backgroundColor: '#FFF5F5' }]}>
+                            <Feather name="clock" size={12} color="#FF4D4D" />
+                            <Text style={[styles.metaBadgeText, { color: '#FF4D4D' }]}>
+                              {selectedTripDetail.trip.totalDays} Ngày
+                            </Text>
+                          </View>
+                        </View>
+                      </View>
+
+                      <View style={styles.modalSection}>
+                        <View style={styles.sectionHeaderRow}>
+                          <View style={styles.sectionIconBox}>
+                            <Feather name="align-left" size={16} color="#4A7CFF" />
+                          </View>
+                          <Text style={styles.modalSectionTitle}>Giới thiệu</Text>
+                        </View>
+                        <Text style={styles.modalSectionText}>
+                          {selectedTripDetail.trip.description ||
+                            'Khám phá hành trình tuyệt vời này với những trải nghiệm thú vị và điểm đến độc đáo.'}
+                        </Text>
+                      </View>
+
+                      <View style={styles.modalDivider} />
+
+                      {/* Plan Itinerary */}
+                      <View style={styles.modalSection}>
+                        <View style={styles.sectionHeaderRow}>
+                          <View style={styles.sectionIconBox}>
+                            <Feather name="calendar" size={16} color="#4A7CFF" />
+                          </View>
+                          <Text style={styles.modalSectionTitle}>Lịch trình chi tiết</Text>
+                        </View>
+
+                        {selectedTripDetail.days.length === 0 ? (
+                          <View style={styles.emptyStateContainer}>
+                            <Feather name="info" size={24} color="#A0AEC0" />
+                            <Text style={styles.emptyStateText}>Chưa có lịch trình cụ thể.</Text>
+                          </View>
+                        ) : (
+                          <View style={styles.timelineContainer}>
+                            {selectedTripDetail.days.map((dayPlan, index) => (
+                              <View key={index} style={styles.timelineItem}>
+                                <View style={styles.timelineLeft}>
+                                  <View style={styles.timelineDot} />
+                                  {index < selectedTripDetail.days.length - 1 && (
+                                    <View style={styles.timelineLine} />
+                                  )}
+                                </View>
+                                <View style={styles.timelineRight}>
+                                  <View style={styles.dayCard}>
+                                    <View style={styles.dayCardHeader}>
+                                      <Text style={styles.dayNumberText}>NGÀY {dayPlan.day}</Text>
+                                      <View style={styles.premiumBadge}>
+                                        <Text style={styles.premiumBadgeText}>
+                                          {dayPlan.places && dayPlan.places.length > 0
+                                            ? `${dayPlan.places.length} điểm đến`
+                                            : 'Tự do khám phá'}
+                                        </Text>
+                                      </View>
+                                    </View>
+                                    {dayPlan.places && dayPlan.places.length > 0 && (
+                                      <View style={styles.premiumPlacesContainer}>
+                                        {dayPlan.places.map((p, pIdx) => {
+                                          let timeStr = 'Hoạt động';
+                                          let timeIcon = 'activity';
+                                          if (p.timeOfDay === 'morning') {
+                                            timeStr = 'Buổi sáng 🌅';
+                                            timeIcon = 'sun';
+                                          } else if (p.timeOfDay === 'afternoon') {
+                                            timeStr = 'Buổi chiều ☀️';
+                                            timeIcon = 'sun';
+                                          } else if (p.timeOfDay === 'evening') {
+                                            timeStr = 'Buổi tối 🌙';
+                                            timeIcon = 'moon';
+                                          }
+
+                                          return (
+                                            <View key={pIdx} style={styles.premiumTeaserCard}>
+                                              <View style={styles.teaserHeader}>
+                                                <View style={styles.timeTag}>
+                                                  <Feather
+                                                    name={timeIcon as any}
+                                                    size={12}
+                                                    color="#0D9488"
+                                                    style={{ marginRight: 4 }}
+                                                  />
+                                                  <Text style={styles.timeTagText}>{timeStr}</Text>
+                                                </View>
+                                                <View style={styles.copyrightBadge}>
+                                                  <Text style={styles.copyrightText}>
+                                                    Bản quyền độc quyền ✨
+                                                  </Text>
+                                                </View>
+                                              </View>
+
+                                              <View style={styles.teaserBody}>
+                                                <View style={styles.teaserBlurredTextContainer}>
+                                                  <Feather
+                                                    name="map-pin"
+                                                    size={14}
+                                                    color="#D97706"
+                                                    style={{ marginRight: 8 }}
+                                                  />
+                                                  <Text style={styles.teaserPlaceName}>
+                                                    {p.name.includes('khoá') ||
+                                                    p.name.includes('🔒')
+                                                      ? '••••••••••••••••••••••••'
+                                                      : p.name}
+                                                  </Text>
+                                                </View>
+                                                <View style={styles.goldPadlockWrapper}>
+                                                  <Feather name="lock" size={12} color="#D97706" />
+                                                </View>
+                                              </View>
+                                            </View>
+                                          );
+                                        })}
+                                      </View>
+                                    )}
+                                  </View>
+                                </View>
+                              </View>
+                            ))}
+                          </View>
+                        )}
+                      </View>
+
+                      <View style={styles.modalDivider} />
+
+                      {/* Trip Reviews Section */}
+                      <View style={styles.reviewsSection}>
+                        <View style={styles.reviewsHeader}>
+                          <Text style={styles.reviewsTitle}>Đánh giá lịch trình</Text>
+                          {selectedTripDetail.reviews && selectedTripDetail.reviews.length > 0 && (
+                            <View style={styles.tripRatingSummary}>
+                              <Feather name="star" size={14} color="#ECC94B" fill="#ECC94B" />
+                              <Text style={styles.tripRatingScore}>
+                                {selectedTripDetail.trip.averageRating
+                                  ? (selectedTripDetail.trip.averageRating / 2).toFixed(1)
+                                  : '5.0'}
+                              </Text>
+                              <Text style={styles.tripRatingCount}>
+                                ({selectedTripDetail.reviews.length})
+                              </Text>
+                            </View>
+                          )}
+                        </View>
+
+                        {selectedTripDetail.reviews && selectedTripDetail.reviews.length > 0 ? (
+                          selectedTripDetail.reviews.map((r: any) => {
+                            const id = r._id || r.reviewId;
+                            const userName = r.userId?.displayName || 'Thành viên OwnTrip';
+                            const rating = r.rating ? r.rating / 2 : 5;
+                            const content = r.comment || '';
+                            const date = new Date(r.createdAt).toLocaleDateString('vi-VN');
+                            const userAvatar =
+                              r.userId?.image || 'https://i.pravatar.cc/150?u=' + id;
+
+                            return (
+                              <View key={id} style={styles.reviewItem}>
+                                <View style={styles.reviewUserRow}>
+                                  <ExpoImage
+                                    source={getImageSource(userAvatar)}
+                                    style={styles.reviewAvatar}
+                                    contentFit="cover"
+                                  />
+                                  <View style={styles.reviewUserInfo}>
+                                    <Text style={styles.reviewUserName}>{userName}</Text>
+                                    <Text style={styles.reviewDate}>{date}</Text>
+                                  </View>
+                                  <View style={styles.reviewRatingBadge}>
+                                    <Feather name="star" size={10} color="#FFF" fill="#FFF" />
+                                    <Text style={styles.reviewRatingText}>{rating}</Text>
+                                  </View>
+                                  {userProfile &&
+                                    r.userId &&
+                                    (userProfile._id === r.userId._id ||
+                                      userProfile.userId === r.userId.userId) && (
+                                      <TouchableOpacity
+                                        style={{ marginLeft: 'auto', padding: 4 }}
+                                        onPress={() =>
+                                          handleDeleteMarketplaceReview(selectedTripDetail.trip._id)
+                                        }
+                                      >
+                                        <Feather name="trash-2" size={16} color="#EF4444" />
+                                      </TouchableOpacity>
+                                    )}
+                                </View>
+                                <Text style={styles.reviewContent}>{content}</Text>
+                              </View>
+                            );
+                          })
+                        ) : (
+                          <View
+                            style={{
+                              paddingVertical: 32,
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              backgroundColor: '#F8FAFC',
+                              borderRadius: 16,
+                              marginVertical: 12,
+                            }}
+                          >
+                            <Feather
+                              name="message-square"
+                              size={32}
+                              color="#A0AEC0"
+                              style={{ marginBottom: 8 }}
+                            />
+                            <Text style={{ color: '#64748B', fontSize: 14, fontWeight: '600' }}>
+                              Chưa có đánh giá nào cho lịch trình này
+                            </Text>
+                            <Text style={{ color: '#94A3B8', fontSize: 12, marginTop: 4 }}>
+                              Hãy là người đầu tiên trải nghiệm và chia sẻ cảm nhận!
+                            </Text>
+                          </View>
+                        )}
+
+                        {selectedTripDetail.reviews && selectedTripDetail.reviews.length > 0 && (
+                          <TouchableOpacity style={styles.viewAllReviewsButton}>
+                            <Text style={styles.viewAllReviewsText}>Xem tất cả đánh giá</Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    </View>
+                  </ScrollView>
+                  <View style={styles.purchaseBottomBar}>
+                    <TouchableOpacity
+                      style={styles.purchaseButton}
+                      activeOpacity={0.9}
+                      onPress={async () => {
+                        try {
+                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                          const res = await tripService.purchaseTrip(selectedTripDetail.trip._id);
+                          if (res && res.success) {
+                            if (res.paymentUrl) {
+                              // If backend returns a payment link, open it in browser!
+                              const { API_CONFIG } = require('../../constants/api');
+                              const fullUrl = res.paymentUrl.startsWith('http')
+                                ? res.paymentUrl
+                                : `${API_CONFIG.BASE_URL}${res.paymentUrl}`;
+                              Toast.show({
+                                type: 'info',
+                                text1: 'Đang mở cổng thanh toán...',
+                                text2: 'Vui lòng hoàn tất thanh toán trên PayOS.',
+                                visibilityTime: 3000,
+                              });
+                              setPayosCheckoutUrl(fullUrl);
+                              setPayosTripId(selectedTripDetail.trip._id);
+                              setPayosOrderCode(res.orderCode ? res.orderCode.toString() : '');
+                              setPayosModalVisible(true);
+                              setSelectedTripDetail(null);
+                            } else if (res.tripId) {
+                              // Already owned or instantly unlocked (free)
+                              Toast.show({
+                                type: 'success',
+                                text1: 'Thành công! 🎉',
+                                text2: res.message,
+                                visibilityTime: 3000,
+                              });
+                              setSelectedTripDetail(null);
+                              setTimeout(() => {
+                                router.push(`/trip/${res.tripId}` as any);
+                              }, 500);
+                            }
+                          } else {
+                            Toast.show({
+                              type: 'error',
+                              text1: 'Thất bại',
+                              text2: res?.message || 'Không thể tạo giao dịch lúc này.',
+                            });
+                          }
+                        } catch (err) {
+                          Toast.show({
+                            type: 'error',
+                            text1: 'Lỗi hệ thống',
+                            text2: 'Đã xảy ra lỗi khi khởi tạo thanh toán VNPAY/PayOS.',
+                          });
+                        }
+                      }}
+                    >
+                      <Text style={styles.purchaseButtonText}>
+                        Mở khoá lịch trình này -{' '}
+                        {selectedTripDetail.trip.price
+                          ? `${selectedTripDetail.trip.price.toLocaleString('vi-VN')}đ`
+                          : 'Miễn phí'}
+                      </Text>
+                      <Feather name="unlock" size={18} color="#FFF" style={{ marginLeft: 8 }} />
+                    </TouchableOpacity>
                   </View>
-                </ScrollView>
+                </>
               )
             )}
           </View>
         </View>
       </Modal>
+
+      {/* PayOS WebView Modal */}
+      <PayOSWebViewModal
+        visible={payosModalVisible}
+        checkoutUrl={payosCheckoutUrl}
+        bookingId={payosOrderCode}
+        onPaymentSuccess={(bookingId, data) => {
+          setPayosModalVisible(false);
+          Toast.show({
+            type: 'success',
+            text1: 'Thanh toán thành công! 🎉',
+            text2: 'Lịch trình đã được mở khoá.',
+            visibilityTime: 3000,
+          });
+          if (data && data.newTripId) {
+            router.push(`/trip/${data.newTripId}` as any);
+          } else if (payosTripId) {
+            router.push(`/trip/${payosTripId}` as any);
+          }
+        }}
+        onPaymentCancel={() => {
+          setPayosModalVisible(false);
+          Toast.show({
+            type: 'info',
+            text1: 'Đã huỷ thanh toán',
+            text2: 'Giao dịch chưa được thực hiện.',
+          });
+        }}
+      />
 
       {/* Search Modal */}
       <Modal
@@ -1928,5 +2224,167 @@ const styles = StyleSheet.create({
     color: '#FFF',
     fontSize: 16,
     fontWeight: '700',
+  },
+  trustedBadge: {
+    backgroundColor: 'rgba(255, 215, 0, 0.9)',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 12,
+  },
+  trustedBadgeText: {
+    color: '#1A2B4A',
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  tripMarketplaceRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 6,
+  },
+  tripPriceText: {
+    color: '#48BB78',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  tripRatingBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(0,0,0,0.3)',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 8,
+  },
+  tripRatingText: {
+    color: '#FFF',
+    fontSize: 10,
+    fontWeight: '600',
+  },
+  purchaseBottomBar: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: '#FFF',
+    padding: 20,
+    paddingBottom: 40,
+    borderTopWidth: 1,
+    borderTopColor: '#EDF2F7',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: -10 },
+    shadowOpacity: 0.05,
+    shadowRadius: 20,
+    elevation: 10,
+  },
+  purchaseButton: {
+    backgroundColor: '#4A7CFF',
+    borderRadius: 16,
+    height: 56,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  purchaseButtonText: {
+    color: '#FFF',
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  premiumBadge: {
+    backgroundColor: 'rgba(13, 148, 136, 0.1)',
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(13, 148, 136, 0.2)',
+  },
+  premiumBadgeText: {
+    color: '#0D9488',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  premiumPlacesContainer: {
+    marginTop: 12,
+    gap: 12,
+  },
+  premiumTeaserCard: {
+    backgroundColor: 'rgba(255, 255, 255, 0.85)',
+    borderWidth: 1,
+    borderColor: '#FEF3C7',
+    borderRadius: 16,
+    padding: 14,
+    shadowColor: '#D97706',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.05,
+    shadowRadius: 12,
+    elevation: 2,
+  },
+  teaserHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  timeTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(13, 148, 136, 0.08)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+  },
+  timeTagText: {
+    color: '#0D9488',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  copyrightBadge: {
+    backgroundColor: 'rgba(217, 119, 6, 0.08)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+  },
+  copyrightText: {
+    color: '#D97706',
+    fontSize: 10,
+    fontWeight: '800',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  teaserBody: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: '#FFFBEB',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 0.5,
+    borderColor: '#FEF3C7',
+  },
+  teaserBlurredTextContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+  },
+  teaserPlaceName: {
+    color: '#D97706',
+    fontSize: 13,
+    fontWeight: '700',
+    letterSpacing: 1.5,
+    opacity: 0.45,
+  },
+  goldPadlockWrapper: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: '#FEF3C7',
+    justifyContent: 'center',
+    alignItems: 'center',
+    shadowColor: '#D97706',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 1,
   },
 });

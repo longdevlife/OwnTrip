@@ -9,18 +9,21 @@ import {
   StatusBar,
   Dimensions,
   RefreshControl,
+  Alert,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
-import { tripService, Trip, TripDay } from '@/services/tripService';
+import { tripService, Trip, TripDay, ItineraryReview } from '@/services/tripService';
 import SummaryTab from './components/SummaryTab';
 import ItineraryTab from './components/ItineraryTab';
 import ExploreTab from './components/ExploreTab';
 import JournalTab from './components/JournalTab';
 import EditTripModal from './components/EditTripModal';
+import SellTripModal from './components/SellTripModal';
+import { useChatbotTripContext } from '@/context/ChatbotTripContext';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const HEADER_HEIGHT = 260;
@@ -71,9 +74,12 @@ export default function TripDetailScreen({ tripId }: { tripId: string }) {
   const [activeTab, setActiveTab] = useState('summary');
   const [trip, setTrip] = useState<Trip | null>(null);
   const [days, setDays] = useState<TripDay[]>([]);
+  const [reviews, setReviews] = useState<ItineraryReview[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [editVisible, setEditVisible] = useState(false);
+  const [sellVisible, setSellVisible] = useState(false);
+  const { setTripContext, clearTripContext } = useChatbotTripContext();
 
   const fetchTrip = useCallback(async () => {
     try {
@@ -81,6 +87,7 @@ export default function TripDetailScreen({ tripId }: { tripId: string }) {
       if (detail) {
         setTrip(detail.trip);
         setDays(detail.days);
+        if (detail.reviews) setReviews(detail.reviews);
       }
     } catch (error) {
       console.error('Error fetching trip:', error);
@@ -93,6 +100,16 @@ export default function TripDetailScreen({ tripId }: { tripId: string }) {
   useEffect(() => {
     fetchTrip();
   }, [fetchTrip]);
+
+  useEffect(() => {
+    if (trip) {
+      setTripContext(trip, days);
+    }
+
+    return () => {
+      clearTripContext(tripId);
+    };
+  }, [clearTripContext, days, setTripContext, trip, tripId]);
 
   const handleTabPress = (tabKey: string, index: number) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -158,7 +175,7 @@ export default function TripDetailScreen({ tripId }: { tripId: string }) {
     return (
       <>
         <View style={{ display: activeTab === 'summary' ? 'flex' : 'none' }}>
-          <SummaryTab trip={trip} days={days} />
+          <SummaryTab trip={trip} days={days} reviews={reviews} onRefresh={fetchTrip} />
         </View>
         <View style={{ display: activeTab === 'itinerary' ? 'flex' : 'none' }}>
           <ItineraryTab trip={trip} days={days} onRefresh={fetchTrip} />
@@ -219,6 +236,39 @@ export default function TripDetailScreen({ tripId }: { tripId: string }) {
             <TouchableOpacity style={styles.topBarBtn}>
               <Feather name="share-2" size={18} color="#FFF" />
             </TouchableOpacity>
+            {(!trip.isPurchasedClone && !trip.title?.endsWith('(Mua)') && !trip.title?.endsWith('(Đã mua)')) && (
+              <TouchableOpacity 
+                style={[styles.topBarBtn, { backgroundColor: '#FFD700', marginLeft: 8 }]}
+                onPress={async () => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                  
+                  // Check creator role
+                  const profile = await tripService.getTripById(tripId).then(() => {
+                      // We can just use userService.getMyProfile directly
+                  }).catch(() => null);
+
+                  const userProfile = require('@/services/userService').userService.getMyProfile();
+                  userProfile.then((user: any) => {
+                    const now = new Date();
+                    const endsAt = user?.creatorSubscriptionEndsAt ? new Date(user.creatorSubscriptionEndsAt) : null;
+                    if (!user || user.role !== 'creator' || !endsAt || endsAt < now) {
+                      Alert.alert(
+                        'Dành riêng cho Creator',
+                        'Bạn cần đăng ký hoặc gia hạn gói Creator để được phép đăng bán lịch trình của mình.',
+                        [
+                          { text: 'Hủy', style: 'cancel' },
+                          { text: 'Nâng cấp ngay', onPress: () => router.push('/creator-upgrade') }
+                        ]
+                      );
+                      return;
+                    }
+                    setSellVisible(true);
+                  });
+                }}
+              >
+                <Feather name="dollar-sign" size={18} color="#1A1A1A" />
+              </TouchableOpacity>
+            )}
           </View>
         </View>
 
@@ -295,6 +345,19 @@ export default function TripDetailScreen({ tripId }: { tripId: string }) {
         onUpdated={(updated) => {
           setTrip(updated);
           fetchTrip(); // refresh days too
+        }}
+      />
+
+      {/* ===== Sell Trip Modal ===== */}
+      <SellTripModal
+        visible={sellVisible}
+        tripId={tripId}
+        tripTitle={trip?.title || ''}
+        initialPrice={trip?.price || 49000}
+        isForSale={trip?.isForSale || false}
+        onClose={() => setSellVisible(false)}
+        onSuccess={() => {
+          fetchTrip(); // refresh to get new price & publish status
         }}
       />
     </View>

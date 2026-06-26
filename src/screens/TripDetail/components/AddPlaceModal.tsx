@@ -17,6 +17,7 @@ import * as Haptics from 'expo-haptics';
 import { placesService, Place } from '@/services/placesService';
 import { tripService, AddPlaceBody } from '@/services/tripService';
 import { useConfirm } from '@/components/ConfirmProvider';
+import PlaceDetailModal from './PlaceDetailModal';
 
 const BRAND = '#4A7CFF';
 
@@ -204,6 +205,8 @@ export default function AddPlaceModal({
   const [results, setResults] = useState<Place[]>([]);
   const [searching, setSearching] = useState(false);
   const [adding, setAdding] = useState<string | null>(null);
+  const [selectedPlace, setSelectedPlace] = useState<Place | null>(null);
+  const [detailVisible, setDetailVisible] = useState(false);
   const [searchError, setSearchError] = useState(false);
   const { alert: showAlert } = useConfirm();
   const [activeCategory, setActiveCategory] = useState<string | null>(null);
@@ -248,7 +251,7 @@ export default function AddPlaceModal({
     handleSearch(searchText, cat.label);
   };
 
-  const handleAddPlace = async (place: Place) => {
+  const handleAddPlace = async (place: Place, timeOfDay?: string) => {
     if (existingPlaceIds.includes(place.placeId)) return;
 
     try {
@@ -265,6 +268,7 @@ export default function AddPlaceModal({
         totalReviews: place.totalReviews,
         photo: place.photo || undefined,
         mapUrl: place.mapUrl,
+        timeOfDay: (timeOfDay as any) || 'morning',
       };
 
       await tripService.addPlaceToDay(dayId, body);
@@ -298,7 +302,12 @@ export default function AddPlaceModal({
         <TouchableOpacity
           style={[styles.row, isAdded && styles.rowDisabled]}
           activeOpacity={isAdded ? 1 : 0.6}
-          onPress={() => !isAdded && handleAddPlace(item)}
+          onPress={() => {
+            if (!isAdded) {
+              setSelectedPlace(item);
+              setDetailVisible(true);
+            }
+          }}
           disabled={!!adding || isAdded}
         >
           {/* Thumbnail */}
@@ -318,12 +327,20 @@ export default function AddPlaceModal({
             <Text style={styles.rowAddr} numberOfLines={1}>
               {item.address}
             </Text>
-            {item.rating ? (
-              <View style={styles.rowRating}>
-                <Feather name="star" size={10} color="#F59E0B" />
-                <Text style={styles.rowRatingVal}>{item.rating}</Text>
-              </View>
-            ) : null}
+            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' }}>
+              {item.rating ? (
+                <View style={styles.rowRating}>
+                  <Feather name="star" size={10} color="#F59E0B" />
+                  <Text style={styles.rowRatingVal}>{item.rating}</Text>
+                </View>
+              ) : null}
+              {!!item.addedCount && (
+                <View style={styles.rowAddedCount}>
+                  <Feather name="trending-up" size={10} color="#EF4444" />
+                  <Text style={styles.rowAddedCountVal}>{item.addedCount} lượt thêm</Text>
+                </View>
+              )}
+            </View>
           </View>
 
           {/* Action */}
@@ -442,6 +459,13 @@ export default function AddPlaceModal({
             <Text style={styles.emptyText}>Không tìm thấy kết quả cho &quot;{query}&quot;</Text>
           </View>
         ) : null}
+        {/* ===== DETAIL MODAL ===== */}
+        <PlaceDetailModal 
+          isVisible={detailVisible}
+          onClose={() => setDetailVisible(false)}
+          place={selectedPlace}
+          onAdd={handleAddPlace}
+        />
       </KeyboardAvoidingView>
     </Modal>
   );
@@ -556,6 +580,8 @@ const styles = StyleSheet.create({
   rowAddr: { fontSize: 13, color: '#9CA3AF' },
   rowRating: { flexDirection: 'row', alignItems: 'center', gap: 3, marginTop: 1 },
   rowRatingVal: { fontSize: 12, fontWeight: '600', color: '#D97706' },
+  rowAddedCount: { flexDirection: 'row', alignItems: 'center', gap: 3, marginTop: 1, marginLeft: 8 },
+  rowAddedCountVal: { fontSize: 12, fontWeight: '600', color: '#EF4444' },
   divider: { height: StyleSheet.hairlineWidth, backgroundColor: '#F3F4F6', marginLeft: 60 },
 
   // Center / empty

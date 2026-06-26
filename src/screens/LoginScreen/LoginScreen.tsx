@@ -5,7 +5,6 @@ import { FontAwesome } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 
 import * as WebBrowser from 'expo-web-browser';
-import * as AuthSession from 'expo-auth-session';
 import * as Google from 'expo-auth-session/providers/google';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
@@ -15,7 +14,7 @@ import { styles } from './styles/login.styles';
 import { authService } from '@/services/authService';
 import { decodeJWT } from '@/utils/jwtUtils';
 
-const loginBg = require('@/assets/images/login-bg.png');
+const loginBg = require('@/assets/images/login-bg.jpg');
 const logo = require('@/assets/images/logo.png');
 
 WebBrowser.maybeCompleteAuthSession();
@@ -24,22 +23,13 @@ export default function LoginScreen() {
   const [showAuthModal, setShowAuthModal] = useState(false);
   const loginCalled = useRef(false);
   const router = useRouter();
-
-  // ===== GOOGLE SIGN-IN CONFIG =====
   const isExpoGo = Constants.appOwnership === 'expo';
-  const owner = Constants.expoConfig?.owner ?? 'khoale3004';
-  const slug = Constants.expoConfig?.slug ?? 'owntrip';
-  const projectFullName = `@${owner.replace(/^@/, '')}/${slug}`;
-  const redirectUri = isExpoGo
-    ? `https://auth.expo.io/${projectFullName}/oauthredirect`
-    : AuthSession.makeRedirectUri({
-        scheme: 'owntrip',
-        path: 'oauthredirect',
-      });
 
-  const webClientId = '524802175661-62nri3lt2vkio173e1imnt375qt9kjc5.apps.googleusercontent.com';
+  const redirectUri = 'com.khoale3004.owntrip:/oauthredirect';
+
+  const webClientId = '524802175661-eqh020259d1r1da0rp6lr2c626crrg97.apps.googleusercontent.com';
   const androidClientId =
-    '524802175661-smom6nhj2khdc5lq2ng15ovph3vgj28o.apps.googleusercontent.com';
+    '524802175661-4jmb95kti7c3csqu22ljdccqp66pff6l.apps.googleusercontent.com';
   const effectiveAndroidClientId = isExpoGo ? webClientId : androidClientId;
 
   const [request, response, promptAsync] = Google.useIdTokenAuthRequest({
